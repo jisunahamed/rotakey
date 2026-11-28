@@ -177,9 +177,6 @@ func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if endpoint == "audio/speech" {
-		req.Stream = req.Public["output_delivery"] != "url"
-	}
 	req.Alias, _ = req.Public["model"].(string)
 	if req.Alias == "" {
 		reject(http.StatusBadRequest, "model_required", "A public model alias is required.")

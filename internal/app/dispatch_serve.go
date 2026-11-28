@@ -392,7 +392,8 @@ func (s *Server) servePooled(
 			log.UpstreamProtocol = plan.Format
 		})
 
-		client, clientErr := clients.get(candidate.Route.Provider, req.Stream)
+		executionStream := req.Stream || (plan.NativeOpenRouter && req.Endpoint == "audio/speech" && req.Public["output_delivery"] != "url")
+		client, clientErr := clients.get(candidate.Route.Provider, executionStream)
 		if clientErr != nil {
 			reserved.lease.release()
 			_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
@@ -404,7 +405,7 @@ func (s *Server) servePooled(
 			continue
 		}
 
-		attemptCtx, cancelAttempt := context.WithTimeout(retryContext, providerRetryTimeout(candidate.Route.Provider, req.Stream))
+		attemptCtx, cancelAttempt := context.WithTimeout(retryContext, providerRetryTimeout(candidate.Route.Provider, executionStream))
 		attemptCtx = context.WithValue(attemptCtx, admissionHeldKey{}, true)
 		stopLeaseWatch := make(chan struct{})
 		go func() {
