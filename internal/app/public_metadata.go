@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func capabilityState(value string) string {
@@ -50,6 +52,18 @@ func modelCapabilities(route routeRuntime) map[string]any {
 		if audioRouteSupports(route, endpoint) {
 			endpoints = append(endpoints, "/v1/"+endpoint)
 		}
+	}
+	if isOpenRouterProvider(route.Provider) {
+		for _, endpoint := range []string{"images", "videos", "rerank", "audio/transcriptions", "audio/speech", "alpha/decisions", "alpha/extractions"} {
+			if openRouterSupports(route, dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: endpoint}) {
+				prefix := "/v1/"
+				if strings.HasPrefix(endpoint, "alpha/") {
+					prefix = "/"
+				}
+				endpoints = appendUniqueStrings(endpoints, prefix+endpoint)
+			}
+		}
+		features["realtime"] = "unsupported"
 	}
 	return map[string]any{"provider": route.Provider.Name, "capability_profile": p, "features": features, "context_window": positiveCapability(p["context_window"]), "max_output_tokens": positiveCapability(p["max_output_tokens"]), "default_max_output_tokens": m.DefaultMaxOutputTokens, "reasoning_effort_levels": modelReasoningLevels(m), "endpoints": endpoints, "verification": m.CapabilityStatus, "source": valueOr(p["capability_source"], valueOr(p["verification"], "unknown")), "checked_at": m.CapabilitiesCheckedAt}
 }
@@ -118,7 +132,15 @@ func capabilityEnvelope(alias string, routes []routeRuntime) map[string]any {
 		}
 		return out
 	}
-	return map[string]any{"object": "model.capabilities", "model": alias, "aggregation": "all_eligible_routes", "features": features, "limits": limits, "reasoning_effort_levels": intersection("reasoning_effort_levels"), "endpoints": intersection("endpoints"), "routes": variants}
+	available := map[string]string{}
+	for _, v := range variants {
+		for name, state := range v["features"].(map[string]string) {
+			if state == "supported" || available[name] == "" {
+				available[name] = state
+			}
+		}
+	}
+	return map[string]any{"object": "model.capabilities", "model": alias, "aggregation": "all_eligible_routes", "features": features, "available_features": available, "limits": limits, "reasoning_effort_levels": intersection("reasoning_effort_levels"), "endpoints": intersection("endpoints"), "routes": variants}
 }
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +157,16 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, capabilityEnvelope(alias, routes))
+	envelope := capabilityEnvelope(alias, routes)
+	for i, route := range routes {
+		if isOpenRouterProvider(route.Provider) {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			s.refreshOpenRouterEndpoints(ctx, route)
+			envelope["routes"].([]map[string]any)[i]["openrouter"] = s.openRouterCapabilityMetadata(ctx, route)
+			cancel()
+		}
+	}
+	writeJSON(w, 200, envelope)
 }
 
 func publicUsage(log RequestLog, pending bool) map[string]any {
@@ -152,6 +183,20 @@ func publicUsage(log RequestLog, pending bool) map[string]any {
 func (s *Server) handleRequestUsage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	w.Header().Set("Cache-Control", "no-store")
+	if usage, ok := s.openRouterPublicUsage(r.Context(), id); ok {
+		if active, ok := s.activeRequests.Load(id); ok {
+			usage["final"] = false
+			if log, ok := active.(RequestLog); ok {
+				usage["state"] = log.State
+			}
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, 202, usage)
+			return
+		}
+		usage["final"] = true
+		writeJSON(w, 200, usage)
+		return
+	}
 	if active, ok := s.activeRequests.Load(id); ok {
 		if log, ok := active.(RequestLog); ok {
 			w.Header().Set("Retry-After", "1")

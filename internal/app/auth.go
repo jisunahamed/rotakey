@@ -242,8 +242,12 @@ func (s *Server) requireGatewayKey(next http.Handler) http.Handler {
 		if key == "" {
 			key = anthropicKey
 		}
+		if key == "" {
+			writeProtocolError(w, r, http.StatusUnauthorized, "authentication_error", "A valid Rotakey gateway key is required.")
+			return
+		}
 		_, expected, err := s.settings(r.Context())
-		if err != nil || len(expected) == 0 || key == "" || !secureEqual(hashAPIKey(key), expected) {
+		if err != nil || len(expected) == 0 || !secureEqual(hashAPIKey(key), expected) {
 			writeProtocolError(w, r, http.StatusUnauthorized, "authentication_error", "A valid Rotakey gateway key is required.")
 			return
 		}

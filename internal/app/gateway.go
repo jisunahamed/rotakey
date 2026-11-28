@@ -187,7 +187,7 @@ func publicModelMetadata(model ModelRoute) map[string]any {
 	if endpoints := audioModelEndpoints(model.UpstreamModel, model.CapabilityProfile["model_type"]); len(endpoints) > 0 {
 		return map[string]any{"capabilities": endpoints, "type": audioModelType(model.UpstreamModel, model.CapabilityProfile["model_type"])}
 	}
-	metadata := map[string]any{"capabilities": []string{}}
+	metadata := map[string]any{"capabilities": []string{}, "type": valueOr(model.CapabilityProfile["model_type"], "text"), "input_modalities": strings.Split(model.CapabilityProfile["input_modalities"], ","), "output_modalities": strings.Split(model.CapabilityProfile["output_modalities"], ",")}
 	metadata["reasoning_levels"] = modelReasoningLevels(model)
 	if value := model.CapabilityProfile["context_window"]; value != "" {
 		if window, err := strconv.Atoi(value); err == nil && window > 0 {
@@ -1326,6 +1326,7 @@ func upstreamErrorMessage(body, secret []byte) string {
 }
 
 func copyUpstreamHeaders(destination, source http.Header) {
+	copyOpenRouterHeaders(destination, source)
 	for _, header := range []string{"Content-Type", "Cache-Control", "Retry-After", "Openai-Processing-Ms", "Request-Id", "X-Request-Id"} {
 		if value := source.Get(header); value != "" {
 			destination.Set(header, value)
@@ -1507,7 +1508,7 @@ func (s *Server) storeRequestLog(ctx context.Context, input logInput) {
 	// tokens are billed: a rejection that never reached the model costs nothing.
 	// When the attempt ended before a key was picked, the provider is still known,
 	// so the cost lands on its pooled credit rather than being lost.
-	if input.InputTokens+input.OutputTokens > 0 {
+	if !isOpenRouterProvider(input.Route.Provider) && input.InputTokens+input.OutputTokens > 0 {
 		spend := requestSpendUSD(input.Route.Model, input.InputTokens, input.OutputTokens)
 		if input.Credential.ID != "" {
 			s.recordCredentialSpend(ctx, input.Credential.ID, spend)

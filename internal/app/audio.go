@@ -46,6 +46,9 @@ func audioModelEndpoints(model, declared string) []string {
 }
 
 func audioRouteSupports(route routeRuntime, endpoint string) bool {
+	if isOpenRouterProvider(route.Provider) {
+		return openRouterSupports(route, dispatchRequest{PublicMode: messageModeAudio, Endpoint: endpoint})
+	}
 	if route.Provider.APIFormat == "anthropic" {
 		return false
 	}
@@ -174,12 +177,15 @@ func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if endpoint == "audio/speech" {
+		req.Stream = req.Public["output_delivery"] != "url"
+	}
 	req.Alias, _ = req.Public["model"].(string)
 	if req.Alias == "" {
 		reject(http.StatusBadRequest, "model_required", "A public model alias is required.")
 		return
 	}
-	if endpoint != "audio/speech" && req.Public["file"] == nil && req.Public["url"] == nil {
+	if endpoint != "audio/speech" && req.Public["file"] == nil && req.Public["url"] == nil && req.Public["input_audio"] == nil {
 		reject(http.StatusBadRequest, "audio_required", "Provide an audio file or URL.")
 		return
 	}

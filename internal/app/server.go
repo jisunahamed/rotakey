@@ -74,6 +74,7 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 	}
 	go server.retentionLoop(ctx)
 	go server.driveBackupLoop(ctx)
+	go server.openRouterLoop(ctx)
 	return server, nil
 }
 
@@ -84,7 +85,7 @@ func (s *Server) Close() {
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inference := r.Method == http.MethodPost && (r.URL.Path == "/v1/messages" || r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/responses/compact" || r.URL.Path == "/v1/embeddings" || isAudioPath(r.URL.Path) || r.URL.Path == "/api/admin/playground/run")
+		inference := r.Method == http.MethodPost && isInferencePath(r.URL.Path)
 		if inference {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		}
@@ -112,6 +113,12 @@ func (s *Server) routes() http.Handler {
 		mux.Handle("POST /v1/audio/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleAudio)))
 	}
 	mux.Handle("POST /v1/embeddings", s.requireGatewayKey(http.HandlerFunc(s.handleEmbeddings)))
+	for _, endpoint := range []string{"images", "videos", "rerank"} {
+		mux.Handle("POST /v1/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
+	}
+	for _, endpoint := range []string{"decisions", "extractions"} {
+		mux.Handle("POST /alpha/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
+	}
 	mux.Handle("POST /v1/responses", s.requireGatewayKey(http.HandlerFunc(s.handleResponses)))
 	mux.Handle("POST /v1/responses/compact", s.requireGatewayKey(http.HandlerFunc(s.handleResponsesCompact)))
 	mux.Handle("POST /v1/messages", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicMessages)))
@@ -122,12 +129,13 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /v1/messages/batches/{id}", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchDelete)))
 	mux.Handle("POST /v1/messages/batches/{id}/cancel", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchCancel)))
 	mux.Handle("GET /v1/messages/batches/{id}/results", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchResults)))
-	mux.Handle("POST /v1/files", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicFileCreate)))
-	mux.Handle("GET /v1/files", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicFileList)))
-	mux.Handle("GET /v1/files/{id}", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicFileGet)))
-	mux.Handle("DELETE /v1/files/{id}", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicFileDelete)))
-	mux.Handle("GET /v1/files/{id}/content", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicFileContent)))
+	mux.Handle("POST /v1/files", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileCreate))))
+	mux.Handle("GET /v1/files", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileList))))
+	mux.Handle("GET /v1/files/{id}", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileGet))))
+	mux.Handle("DELETE /v1/files/{id}", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileDelete))))
+	mux.Handle("GET /v1/files/{id}/content", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileContent))))
 
+	s.registerOpenRouterResources(mux)
 	s.registerAdminRoutes(mux)
 	s.registerPortableRoutes(mux)
 	s.registerDriveBackupRoutes(mux)
@@ -163,7 +171,7 @@ func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", requestID)
 		w.Header().Set("Request-Id", requestID)
 		r = r.WithContext(context.WithValue(r.Context(), requestIDContextKey{}, requestID))
-		inference := r.Method == http.MethodPost && (r.URL.Path == "/v1/messages" || r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/responses/compact" || r.URL.Path == "/v1/embeddings" || isAudioPath(r.URL.Path) || r.URL.Path == "/api/admin/playground/run")
+		inference := r.Method == http.MethodPost && isInferencePath(r.URL.Path)
 		if inference {
 			s.captureRequest(next).ServeHTTP(w, r)
 		} else {

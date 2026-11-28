@@ -378,6 +378,14 @@ func normalizeProviderCompatibilityURL(rawURL, apiFormat string) string {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	path := strings.TrimRight(parsed.Path, "/")
+	if host == "openrouter.ai" {
+		for _, suffix := range []string{"", "/api", "/api/v1", "/api/v1/models", "/api/v1/chat/completions", "/api/v1/messages", "/api/v1/responses"} {
+			if path == suffix {
+				parsed.Path, parsed.RawPath = "/api/v1", ""
+				return parsed.String()
+			}
+		}
+	}
 	if isOpenCodeZenURL(rawURL) {
 		parsed.Path, parsed.RawPath = "/zen/v1", ""
 		return parsed.String()
@@ -677,24 +685,25 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 type modelInput struct {
-	PublicAlias             string   `json:"public_alias"`
-	UpstreamModel           string   `json:"upstream_model"`
-	Manual                  bool     `json:"manual,omitempty"`
-	SupportsChat            bool     `json:"supports_chat"`
-	SupportsResponses       bool     `json:"supports_responses"`
-	SupportsMessages        bool     `json:"supports_messages"`
-	SupportsEmbeddings      bool     `json:"supports_embeddings"`
-	DefaultMaxOutputTokens  int      `json:"default_max_output_tokens"`
-	ContextWindow           int      `json:"context_window,omitempty"`
-	Capabilities            []string `json:"capabilities,omitempty"`
-	ModelType               string   `json:"type,omitempty"`
-	InputCostPerMillionUSD  float64  `json:"input_cost_per_million_usd"`
-	OutputCostPerMillionUSD float64  `json:"output_cost_per_million_usd"`
-	RequestCostUSD          *float64 `json:"request_cost_usd,omitempty"`
-	Tokenizer               string   `json:"tokenizer"`
-	CaptureBodies           bool     `json:"capture_bodies"`
-	StripParameters         []string `json:"strip_parameters"`
-	Enabled                 bool     `json:"enabled"`
+	Metadata                json.RawMessage `json:"metadata,omitempty"`
+	PublicAlias             string          `json:"public_alias"`
+	UpstreamModel           string          `json:"upstream_model"`
+	Manual                  bool            `json:"manual,omitempty"`
+	SupportsChat            bool            `json:"supports_chat"`
+	SupportsResponses       bool            `json:"supports_responses"`
+	SupportsMessages        bool            `json:"supports_messages"`
+	SupportsEmbeddings      bool            `json:"supports_embeddings"`
+	DefaultMaxOutputTokens  int             `json:"default_max_output_tokens"`
+	ContextWindow           int             `json:"context_window,omitempty"`
+	Capabilities            []string        `json:"capabilities,omitempty"`
+	ModelType               string          `json:"type,omitempty"`
+	InputCostPerMillionUSD  float64         `json:"input_cost_per_million_usd"`
+	OutputCostPerMillionUSD float64         `json:"output_cost_per_million_usd"`
+	RequestCostUSD          *float64        `json:"request_cost_usd,omitempty"`
+	Tokenizer               string          `json:"tokenizer"`
+	CaptureBodies           bool            `json:"capture_bodies"`
+	StripParameters         []string        `json:"strip_parameters"`
+	Enabled                 bool            `json:"enabled"`
 }
 
 func validateModelInput(input *modelInput) error {
@@ -704,7 +713,7 @@ func validateModelInput(input *modelInput) error {
 	if !aliasPattern.MatchString(input.PublicAlias) || input.UpstreamModel == "" || len(input.UpstreamModel) > 255 {
 		return fmt.Errorf("model alias or upstream model is invalid")
 	}
-	if !input.SupportsChat && !input.SupportsResponses && !input.SupportsMessages && !input.SupportsEmbeddings && audioModelType(input.UpstreamModel, input.ModelType) == "" {
+	if !input.SupportsChat && !input.SupportsResponses && !input.SupportsMessages && !input.SupportsEmbeddings && audioModelType(input.UpstreamModel, input.ModelType) == "" && len(input.Metadata) == 0 {
 		return fmt.Errorf("at least one upstream endpoint must be supported")
 	}
 	if input.SupportsEmbeddings && (input.SupportsChat || input.SupportsResponses || input.SupportsMessages) {
@@ -1859,6 +1868,10 @@ func applyProviderHeaders(request *http.Request, provider Provider, secret []byt
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
+	if isOpenRouterProvider(provider) {
+		request.Header.Del("X-Api-Key")
+		request.Header.Set("Authorization", "Bearer "+string(secret))
+	}
 }
 
 func boundedBody(body io.Reader, limit int64) ([]byte, bool, error) {

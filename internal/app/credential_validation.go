@@ -43,12 +43,13 @@ type credentialInspection struct {
 }
 
 type providerModelCatalogItem struct {
-	ID            string   `json:"id"`
-	OwnedBy       string   `json:"owned_by"`
-	DisplayName   string   `json:"display_name"`
-	ContextWindow int      `json:"context_window,omitempty"`
-	Capabilities  []string `json:"capabilities,omitempty"`
-	ModelType     string   `json:"type,omitempty"`
+	Metadata      json.RawMessage `json:"metadata,omitempty"`
+	ID            string          `json:"id"`
+	OwnedBy       string          `json:"owned_by"`
+	DisplayName   string          `json:"display_name"`
+	ContextWindow int             `json:"context_window,omitempty"`
+	Capabilities  []string        `json:"capabilities,omitempty"`
+	ModelType     string          `json:"type,omitempty"`
 }
 
 type providerModelCatalog struct {
@@ -105,8 +106,9 @@ func decodeProviderModelCatalog(body []byte) (providerModelCatalog, error) {
 		if json.Unmarshal(raw, &item) == nil {
 			contextWindow := firstPositive(item.MaxContextWindow, item.ContextWindow, item.ContextLength, item.MaxInputTokens)
 			catalog.Data = append(catalog.Data, providerModelCatalogItem{
-				ID:      valueOr(strings.TrimSpace(item.ID), valueOr(strings.TrimSpace(item.Model), strings.TrimSpace(item.Name))),
-				OwnedBy: item.OwnedBy, DisplayName: item.DisplayName, ContextWindow: contextWindow,
+				Metadata: append(json.RawMessage(nil), raw...),
+				ID:       valueOr(strings.TrimSpace(item.ID), valueOr(strings.TrimSpace(item.Model), strings.TrimSpace(item.Name))),
+				OwnedBy:  item.OwnedBy, DisplayName: item.DisplayName, ContextWindow: contextWindow,
 				Capabilities: item.Capabilities, ModelType: item.ModelType,
 			})
 		}
@@ -130,6 +132,10 @@ func inspectProviderSecretWithProtocol(ctx context.Context, provider Provider, s
 		return result
 	}
 	target := strings.TrimRight(provider.BaseURL, "/") + "/models"
+	if isOpenRouterProvider(provider) {
+		target += "?output_modalities=all"
+		checkProtocol = false
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		result.Warning = "Provider model-list request could not be created."
@@ -221,12 +227,21 @@ func inspectProviderSecretWithProtocol(ctx context.Context, provider Provider, s
 			continue
 		}
 		seen[id] = true
+		if isOpenRouterProvider(provider) {
+			if discovered, err := openRouterCatalogDiscovery(model.Metadata); err == nil {
+				result.Models = append(result.Models, discovered)
+				continue
+			}
+		}
 		result.Models = append(result.Models, DiscoveredModel{
 			ID: id, OwnedBy: valueOr(strings.TrimSpace(model.OwnedBy), strings.TrimSpace(model.DisplayName)), ContextWindow: model.ContextWindow,
 			Capabilities: model.Capabilities, ModelType: valueOr(audioModelType(id, model.ModelType), model.ModelType),
 		})
 	}
 	sort.Slice(result.Models, func(i, j int) bool { return result.Models[i].ID < result.Models[j].ID })
+	if isOpenRouterProvider(provider) {
+		result.Models = enrichOpenRouterCatalog(ctx, client, provider, secret, result.Models)
+	}
 	result.CatalogAvailable = true
 	if len(result.Models) == 0 {
 		result.Warning = "The provider returned an empty model catalog. Check that the base URL includes the provider's API prefix (usually /v1)."
@@ -580,6 +595,11 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		inspection := inspectProviderSecretWithProtocol(r.Context(), provider, secret, !input.SkipProtocolCheck)
+		if isOpenRouterProvider(provider) && inspection.CatalogAvailable {
+			if err := s.saveOpenRouterCatalog(r.Context(), provider, inspection.Models); err != nil {
+				s.logger.Warn("catalog persistence failed", "error", err)
+			}
+		}
 		inspection.CredentialID = candidate.ID
 		inspection.CredentialLabel = candidate.Label
 		inspection.CredentialTries = index + 1
@@ -762,7 +782,16 @@ func (s *Server) handleCreateModelsBulk(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) recordCredentialInspection(ctx context.Context, credentialID string, inspection credentialInspection) {
+	provider, providerErr := scanProvider(s.db.QueryRow(ctx, `SELECT `+providerColumns+` FROM providers WHERE id=(SELECT provider_id FROM credentials WHERE id=$1)`, credentialID))
+	if providerErr == nil && isOpenRouterProvider(provider) && inspection.CatalogAvailable {
+		if err := s.saveOpenRouterCatalog(ctx, provider, inspection.Models); err != nil {
+			s.logger.Warn("OpenRouter catalog persistence failed", "error", err)
+		}
+	}
 	for _, model := range inspection.Models {
+		if providerErr == nil && isOpenRouterProvider(provider) {
+			continue
+		}
 		profile := catalogCapabilityFacts(model)
 		if len(profile) == 0 {
 			continue
@@ -827,6 +856,15 @@ func mergeDiscoveredModels(results []credentialInspection) []DiscoveredModel {
 }
 
 func modelCapabilityProfile(provider Provider, input *modelInput, source string) map[string]string {
+	if isOpenRouterProvider(provider) {
+		if facts, err := openRouterModelFacts(input.Metadata); err == nil {
+			kind := facts["model_type"]
+			input.SupportsChat, input.SupportsResponses, input.SupportsMessages = kind == "text", kind == "text", kind == "text"
+			input.SupportsEmbeddings = kind == "embeddings"
+			return facts
+		}
+		return map[string]string{"chat": "native", "responses": "native", "messages": "native", "upstream_protocol": "openrouter_native", "capability_source": "manual", "verification": source, "realtime": "unsupported"}
+	}
 	applyProviderInferenceEndpoint(provider, input)
 	if kind := audioModelType(input.UpstreamModel, input.ModelType); kind != "" {
 		input.SupportsChat, input.SupportsResponses, input.SupportsMessages, input.SupportsEmbeddings = false, false, false, false
@@ -913,6 +951,17 @@ func (s *Server) probeProviderModel(ctx context.Context, providerID string, inpu
 	provider, err := scanProvider(s.db.QueryRow(ctx, `SELECT `+providerColumns+` FROM providers WHERE id=$1`, providerID))
 	if err != nil {
 		return "failed", nil, nil, fmt.Errorf("provider was not found")
+	}
+	if isOpenRouterProvider(provider) {
+		var raw []byte
+		if s.db.QueryRow(ctx, `SELECT metadata FROM openrouter_catalog WHERE provider_id=$1 AND model_id=$2`, providerID, input.UpstreamModel).Scan(&raw) == nil {
+			input.Metadata = raw
+			profile := modelCapabilityProfile(provider, input, "catalog")
+			if profile["model_type"] != "text" {
+				now := time.Now().UTC()
+				return "catalog_verified", profile, &now, nil
+			}
+		}
 	}
 	rows, err := s.db.Query(ctx, `
 		SELECT secret_cipher FROM credentials

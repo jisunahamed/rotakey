@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -11,6 +12,7 @@ import (
 // dispatchRequest carries everything about a public request that stays constant
 // while the gateway fails over between candidates.
 type dispatchRequest struct {
+	Headers       http.Header
 	ContentType   string
 	DeferFailures bool
 	RequestID     string
@@ -59,8 +61,9 @@ type dispatchState struct {
 
 // upstreamPlan is one candidate's translated view of the public request.
 type upstreamPlan struct {
-	ContentType string
-	Recovered   bool
+	NativeOpenRouter bool
+	ContentType      string
+	Recovered        bool
 	// Payload is the decoded body that produced Encoded. Compatibility repairs
 	// inspect it to decide which field an upstream rejected.
 	Payload       map[string]any
@@ -135,6 +138,9 @@ type attemptOutcome struct {
 // provider expects. Model-wise pools can mix Anthropic and OpenAI providers
 // behind the same public alias, so every attempt gets its own translation.
 func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route routeRuntime, state dispatchState) (upstreamPlan, error) {
+	if isOpenRouterProvider(route.Provider) {
+		return s.openRouterPlan(ctx, req, route)
+	}
 	if state.Scoped != nil {
 		scope := state.Scoped[route.Model.ID]
 		state.Removed, state.Replaced, state.RemovedItemFields = scope.Removed, scope.Replaced, scope.Items
@@ -409,6 +415,9 @@ func (p upstreamPlan) wireEndpoint() string {
 // cannot serve is one whose upstream publishes no usable endpoint at all. A
 // caller's choice of protocol is no longer a reason to refuse.
 func routeSupportsRequest(route routeRuntime, req dispatchRequest) bool {
+	if isOpenRouterProvider(route.Provider) {
+		return openRouterSupports(route, req)
+	}
 	if req.PublicMode == messageModeAudio {
 		return audioRouteSupports(route, req.Endpoint)
 	}

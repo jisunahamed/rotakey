@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "provider": "openrouter",
+  "documentation_checked": "2026-11-28",
+  "scope": "inference and inference resources; account management excluded",
+  "conversation_protocols": ["/v1/chat/completions", "/v1/responses", "/v1/messages"],
+  "inference": [
+    {"method":"POST","path":"/v1/chat/completions","transport":["json","sse"],"capability":"text or conversational multimodal"},
+    {"method":"POST","path":"/v1/responses","transport":["json","sse"],"capability":"text or conversational multimodal"},
+    {"method":"POST","path":"/v1/messages","transport":["json","sse"],"capability":"text or conversational multimodal"},
+    {"method":"POST","path":"/v1/audio/transcriptions","transport":["json","multipart"],"capability":"audio_transcription"},
+    {"method":"POST","path":"/v1/audio/speech","transport":["binary","json"],"capability":"audio_speech"},
+    {"method":"POST","path":"/v1/images","transport":["json"],"capability":"image_generation"},
+    {"method":"POST","path":"/v1/videos","transport":["json"],"capability":"video generation job"},
+    {"method":"POST","path":"/v1/embeddings","transport":["json"],"capability":"embeddings"},
+    {"method":"POST","path":"/v1/rerank","transport":["json"],"capability":"rerank"},
+    {"method":"POST","path":"/v1/batches","transport":["json"],"capability":"batch, subject to OpenRouter batch restrictions"},
+    {"method":"POST","path":"/alpha/decisions","transport":["json"],"capability":"experimental decisions"},
+    {"method":"POST","path":"/alpha/extractions","transport":["json"],"capability":"experimental, requires a route explicitly declaring alpha/extractions"}
+  ],
+  "resources": {
+    "selection": "X-Rotakey-Model for account-scoped uploads/lists; mapped credential for resource IDs",
+    "paths": [
+      "GET /v1/videos/{id}", "GET /v1/videos/{id}/content", "DELETE /v1/videos/{id}",
+      "GET /v1/responses/{id}", "DELETE /v1/responses/{id}", "POST /v1/responses/{id}/cancel",
+      "GET /v1/batches", "GET /v1/batches/{id}", "DELETE /v1/batches/{id}",
+      "POST /v1/files", "GET /v1/files", "GET /v1/files/{id}", "DELETE /v1/files/{id}", "GET /v1/files/{id}/content",
+      "POST /v1/containers", "GET /v1/containers", "GET /v1/containers/{id}", "DELETE /v1/containers/{id}",
+      "GET /v1/containers/{id}/files", "POST /v1/containers/{id}/files", "GET /v1/containers/{id}/files/{file_id}", "GET /v1/containers/{id}/files/{file_id}/content", "DELETE /v1/containers/{id}/files/{file_id}",
+      "GET /v1/images/models", "GET /v1/audio/speech/models"
+    ],
+    "availability": "upstream-dependent; unsupported operations preserve the upstream status; delete is not cancellation"
+  },
+  "cache": {
+    "prompt_default": "native automatic; conservative short-TTL Anthropic optimization after observed prefix reuse and known break-even pricing",
+    "response_default": "opt-in only",
+    "response_endpoints": ["/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/embeddings"],
+    "local_answer_cache": false
+  },
+  "realtime": {"supported":false,"reason":"No verified OpenRouter bidirectional WebSocket/WebRTC inference transport"}
+}

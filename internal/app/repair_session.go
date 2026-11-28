@@ -63,6 +63,9 @@ func (rs *repairSession) refreshPolicy(ctx context.Context) {
 }
 
 func (rs *repairSession) prepare(route routeRuntime, plan upstreamPlan) upstreamPlan {
+	if plan.NativeOpenRouter {
+		return plan
+	}
 	if !rs.enabled(route) || rs.policy.Mode == "observe" {
 		return plan
 	}

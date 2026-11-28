@@ -12,6 +12,12 @@ func retainCatalogFacts(profile map[string]string, previous []byte) {
 	if json.Unmarshal(previous, &facts) != nil {
 		return
 	}
+	if facts["capability_source"] == "openrouter_catalog" {
+		for key, value := range facts {
+			profile[key] = value
+		}
+		return
+	}
 	if value := facts["context_window"]; value != "" && profile["context_window"] == "" {
 		profile["context_window"] = value
 	}

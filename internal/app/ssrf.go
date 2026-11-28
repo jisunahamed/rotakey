@@ -91,7 +91,7 @@ func upstreamClient(provider Provider) (*http.Client, error) {
 		timeout = 120 * time.Second
 	}
 	var transport http.RoundTripper = safeTransport(provider.AllowPrivateNetwork)
-	if provider.CodingProxyEnabled {
+	if provider.CodingProxyEnabled && !isOpenRouterProvider(provider) {
 		var err error
 		transport, err = newCodingProxyTransport(provider)
 		if err != nil {

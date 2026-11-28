@@ -12,6 +12,7 @@
  */
 
 import { useState } from "react";
+import { OpenRouterModelDetails } from "../../OpenRouterDetails";
 import { Activity, MessageSquare, Pencil, Power, ScrollText, Trash2 } from "lucide-react";
 import { api } from "../../api";
 import { capabilityLabelFor, deleteRouteQuestion, protocolLabelFor, rateSummary, rateSummaryFull } from "../../lib/copy";
@@ -203,6 +204,11 @@ export function RouteInspector({
       )}
 
       <dl className="mdl-facts">
+        {route.capability_profile?.capability_source === "openrouter_catalog" && <>
+          <Fact label="Input" value={route.capability_profile.input_modalities || "Unknown"} />
+          <Fact label="Output" value={route.capability_profile.output_modalities || "Unknown"} />
+          <Fact label="Live / realtime" value="Unavailable through OpenRouter" />
+        </>}
         <Fact label="Provider" value={route.provider.name} />
         {pooled > 1 && (
           <Fact label="Pooled with" value={`${countOf(pooled - 1, "other provider route")} on the same name`} />
@@ -229,7 +235,8 @@ export function RouteInspector({
         <Fact label="Request text kept" value={route.capture_bodies ? "Yes" : "No"} />
       </dl>
 
-      {route.strip_parameters.length > 0 && (
+      {route.capability_profile?.capability_source === "openrouter_catalog" && <OpenRouterModelDetails modelID={route.id} />}
+      {route.strip_parameters.length > 0 && route.capability_profile?.capability_source !== "openrouter_catalog" && (
         <div className="mdl-inspector__notice">
           <Notice title="Fields you asked Rotakey to remove">
             <code>{route.strip_parameters.join(", ")}</code> is taken out of every request for this route before it is

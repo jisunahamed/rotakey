@@ -6,7 +6,7 @@ func modelReasoningLevels(model ModelRoute) []string {
 	levels := []string{}
 	for _, level := range strings.Split(model.CapabilityProfile["reasoning_levels"], ",") {
 		switch strings.TrimSpace(level) {
-		case "low", "medium", "high", "xhigh", "max":
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max":
 			levels = append(levels, strings.TrimSpace(level))
 		}
 	}

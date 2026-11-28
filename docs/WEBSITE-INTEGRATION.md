@@ -105,3 +105,10 @@ curl "$ROTAKEY_URL/v1/requests/req_example/usage" \
 
 These two endpoints are shared public gateway APIs protected by the gateway key,
 not admin-cookie APIs. Keep that distinction when integrating a multi-user site.
+
+## OpenRouter multimodal extension
+
+For native Chat, Responses and Anthropic Messages, audio/image/video endpoints,
+typed capabilities, cache/session controls and reported cost, see
+[OpenRouter integration](OPENROUTER-INTEGRATION.md). Existing routes remain
+compatible. Keep the gateway key on your website backend.

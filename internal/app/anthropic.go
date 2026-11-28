@@ -93,6 +93,9 @@ func (s *Server) resolvePooledResourceAffinity(
 	payload map[string]any,
 	routes []routeRuntime,
 ) (string, []routeRuntime, error) {
+	if len(routes) > 0 && isOpenRouterProvider(routes[0].Provider) {
+		return s.openRouterAffinity(ctx, payload, routes)
+	}
 	if len(collectStringFields(payload, "file_id")) == 0 {
 		return "", routes, nil
 	}

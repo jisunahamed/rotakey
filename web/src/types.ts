@@ -174,6 +174,7 @@ export type Provider = {
 };
 
 export type DiscoveredModel = {
+	metadata?: Record<string, unknown>;
   id: string;
   owned_by?: string;
   context_window?: number;

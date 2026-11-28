@@ -220,6 +220,18 @@ func (s *Server) servePooled(
 	routes []routeRuntime,
 	forcedCredential string,
 ) {
+	req.Headers = r.Header.Clone()
+	if len(routes) > 0 && isOpenRouterProvider(routes[0].Provider) {
+		credential, bound, err := s.openRouterAffinity(r.Context(), req.Public, routes)
+		if err != nil {
+			s.rejectPool(w, r, req, routes[0], 400, "resource_affinity_conflict", err.Error())
+			return
+		}
+		routes = bound
+		if credential != "" {
+			forcedCredential = credential
+		}
+	}
 	// The authenticated inference body has been parsed. Keep the body-transfer
 	// deadline from turning the connection's disconnect watcher into a queue cap.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
@@ -307,6 +319,9 @@ func (s *Server) servePooled(
 		preparedPlans := map[string]upstreamPlan{}
 		for i := range candidates {
 			candidates[i].repairPreferred = candidates[i].key() == repairCandidateKey
+			if isOpenRouterProvider(candidates[i].Route.Provider) && s.openRouterPreferredCredential(retryContext, req, candidates[i].Route) == candidates[i].Credential.ID {
+				candidates[i].repairPreferred = true
+			}
 		}
 		repairCandidateKey = ""
 		for _, c := range candidates {
@@ -466,7 +481,7 @@ func (s *Server) servePooled(
 			}
 			decisions = append(decisions, RoutingDecision{CredentialID: candidate.Credential.ID, CredentialLabel: candidate.Credential.Label, Reason: "repeated_upstream_failure", Scope: "model", Limit: 2, Used: 2})
 		}
-		if !configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
+		if !plan.NativeOpenRouter && !configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
 			delete(skipped, candidate.key())
 			repairCandidateKey = candidate.key()
 			if credentialID := recovery.selectedCredentials[candidate.Route.Model.ID]; credentialID != "" {
@@ -570,7 +585,7 @@ func (s *Server) servePooled(
 
 		if outcome.Done {
 			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
-			if outcome.InputTokens > 0 {
+			if outcome.InputTokens > 0 || plan.NativeOpenRouter {
 				result.InputTokens = outcome.InputTokens
 			}
 			result.OutputTokens = outcome.OutputTokens
@@ -585,6 +600,13 @@ func (s *Server) servePooled(
 
 	if result.Status == 0 {
 		result.Status = http.StatusBadGateway
+	}
+	if isOpenRouterProvider(result.Route.Provider) && len(result.Response) > 0 && !result.Truncated {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(result.Status)
+		_, _ = w.Write(result.Response)
+		s.storePoolLog(r.Context(), req, result, attempts, decisions)
+		return
 	}
 	s.writePoolError(w, r, req.PublicMode, result.Status,
 		valueOr(result.ErrorCode, "upstream_unavailable"),
@@ -696,6 +718,9 @@ func (s *Server) runAttempt(
 	credential := candidate.Credential
 	record := AttemptRecord{CredentialID: credential.ID, CredentialLabel: credential.Label, CallerRequestID: boundedCallerRequestID(r.Header.Get("X-Request-ID")), Stream: req.Stream}
 	target := strings.TrimRight(candidate.Route.Provider.BaseURL, "/") + plan.Path
+	if plan.NativeOpenRouter {
+		target = openRouterURL(candidate.Route.Provider, plan.Path)
+	}
 	upstreamRequest, buildErr := http.NewRequestWithContext(retryContext, http.MethodPost, target, bytes.NewReader(plan.Encoded))
 	if buildErr != nil {
 		_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
@@ -703,6 +728,9 @@ func (s *Server) runAttempt(
 		return attemptOutcome{Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage}
 	}
 	applyProviderHeaders(upstreamRequest, candidate.Route.Provider, credential.Secret)
+	if plan.NativeOpenRouter {
+		forwardOpenRouterHeaders(upstreamRequest.Header, r.Header)
+	}
 	if plan.ContentType != "" {
 		upstreamRequest.Header.Set("Content-Type", plan.ContentType)
 	}
@@ -714,6 +742,9 @@ func (s *Server) runAttempt(
 	}
 	attemptStarted := time.Now()
 	response, requestErr := client.Do(upstreamRequest)
+	if plan.NativeOpenRouter {
+		return s.finishOpenRouterAttempt(w, r, req, candidate, plan, response, requestErr, reserved, record, attemptStarted)
+	}
 	if requestErr != nil {
 		_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
 		record.Error = "connection_error"

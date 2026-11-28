@@ -76,6 +76,14 @@ export function routeStateNote(route: Route, check?: CheckResult): string {
  *  this gateway, not a fact about the upstream, so it belongs in the panel and
  *  not in a row whose other three cells are all facts about the provider. */
 export function upstreamEndpoints(route: ModelRoute): string {
+  if (route.capability_profile?.capability_source === "openrouter_catalog") {
+    const kind = route.capability_profile.model_type;
+    if (kind === "image") return "Image generation";
+    if (kind === "video") return "Video generation";
+    if (kind === "rerank") return "Reranking";
+    if (kind === "decisions") return "Decisions";
+    if (kind === "text") return "Chat + Responses + Messages";
+  }
   if (route.capability_profile?.model_type === "audio_transcription") return "Audio transcription";
   if (route.capability_profile?.model_type === "audio_speech") return "Text to speech";
   if (route.supports_embeddings) return "Embeddings";
