@@ -1,0 +1,285 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+type businessTestTransport func(*http.Request) (*http.Response, error)
+
+func (t businessTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return t(r) }
+
+func TestBusinessRoutesRejectUnauthenticatedAndUnknownOperations(t *testing.T) {
+	mux := (&Server{}).routes()
+	r := httptest.NewRequest("POST", "/business/biz_test/v1/messages", strings.NewReader("{}"))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != 401 || !strings.Contains(w.Body.String(), `"type":"authentication_error"`) {
+		t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/v1/credits", "/v1/organizations", "/v1/keys", "/v1/management/keys", "/v1/files/../keys", "/v1/files/%2fkeys"} {
+		if _, ok := findBusinessInferenceRoute("GET", path); ok {
+			t.Errorf("unrelated inference route accepted: %s", path)
+		}
+	}
+	for _, path := range []string{"v1/files/../keys", "v1//keys", `v1/files/a\b`} {
+		if validBusinessPath(path) {
+			t.Errorf("invalid path accepted: %s", path)
+		}
+	}
+}
+
+func TestBusinessHeadersPreserveProtocolAndStripCredentials(t *testing.T) {
+	request, e := businessUpstream(context.Background(), "POST", "/v1/messages", nil, []byte("upstream-user-key"), strings.NewReader("{}"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	headers := http.Header{}
+	for name, value := range map[string]string{"Authorization": "Bearer incoming", "X-Api-Key": "incoming-secret", "X-Rotakey-User-Id": "customer", "Anthropic-Version": "2023-06-01", "Anthropic-Beta": "files-api-2025-04-14", "X-Session-Id": "session", "X-OpenRouter-Cache": "true"} {
+		headers.Set(name, value)
+	}
+	forwardBusinessInferenceHeaders(request.Header, headers)
+	if request.Header.Get("Authorization") != "Bearer upstream-user-key" || request.Header.Get("X-Api-Key") != "" || request.Header.Get("X-Rotakey-User-Id") != "" {
+		t.Fatal("incoming business identity leaked upstream")
+	}
+	if request.Header.Get("Anthropic-Beta") == "" || request.Header.Get("X-Session-Id") != "session" || request.Header.Get("X-OpenRouter-Cache") != "true" {
+		t.Fatal("native controls omitted")
+	}
+}
+
+func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
+	s := repairIntegrationServer(t)
+	ctx := context.Background()
+	for i, id := range []string{"a", "b"} {
+		cipher, e := s.vault.Encrypt([]byte("management-" + id))
+		if e != nil {
+			t.Fatal(e)
+		}
+		workspace := fmt.Sprintf("10000000-0000-4000-8000-00000000000%d", i+1)
+		if _, e = s.db.Exec(ctx, `INSERT INTO businesses(id,name,workspace_id,management_cipher,token_hash) VALUES($1,$1,$2,$3,$4)`, id, workspace, cipher, hashAPIKey("token-"+id)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var creations, inference atomic.Int32
+	var firstWire atomic.Value
+	s.businessClient = &http.Client{Transport: businessTestTransport(func(r *http.Request) (*http.Response, error) {
+		headers := http.Header{"Content-Type": {"application/json"}}
+		var response string
+		switch r.URL.Path {
+		case "/api/v1/keys":
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer management-") {
+				t.Errorf("wrong management auth")
+			}
+			incoming, e := io.ReadAll(r.Body)
+			if e != nil {
+				return nil, e
+			}
+			var body map[string]any
+			if json.Unmarshal(incoming, &body) != nil || body["limit"] != float64(10) {
+				t.Errorf("incorrect provisioning upstream body: %s", incoming)
+			}
+			workspace, _ := body["workspace_id"].(string)
+			suffix := workspace[len(workspace)-1:]
+			creations.Add(1)
+			response = fmt.Sprintf(`{"key":"upstream-user-%s","data":{"hash":"hash-%s","workspace_id":"%s","limit":10}}`, suffix, suffix, workspace)
+		case "/api/v1/messages", "/api/v1/chat/completions", "/api/v1/responses":
+			n := inference.Add(1)
+			if r.Header.Get("Authorization") != "Bearer upstream-user-1" {
+				t.Error("inference used wrong upstream user")
+			}
+			raw, _ := io.ReadAll(r.Body)
+			firstWire.Store(string(raw))
+			response = fmt.Sprintf("data: {\"id\":\"gen-%d\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0,\"cost\":0},\"delta\":{\"thinking\":\"hello\"}}\n\n", n)
+			headers.Set("Content-Type", "text/event-stream")
+		case "/api/v1/models/user":
+			if r.URL.Query().Get("output_modalities") != "all" {
+				t.Error("catalog excluded modalities")
+			}
+			response = `{"data":[{"id":"x/audio","architecture":{"output_modalities":["speech"]}}]}`
+		case "/api/v1/files":
+			response = `{"data":{"id":"file-a","status":"ready"}}`
+		case "/api/v1/files/file-a":
+			response = `{"id":"file-a","status":"ready"}`
+		case "/api/v1/keys/hash-1":
+			if r.Method != "DELETE" {
+				t.Errorf("unexpected key method %s", r.Method)
+			}
+			response = `{"deleted":true}`
+		default:
+			t.Errorf("Unexpected upstream path %s", r.URL.Path)
+			return nil, fmt.Errorf("unexpected request")
+		}
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})}
+	mux := s.routes()
+	call := func(b, token, method, path, body, idem string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/business/"+b+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer token-"+token)
+		r.Header.Set("X-Rotakey-User-Id", "customer-1")
+		r.Header.Set("Idempotency-Key", idem)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	create := `{"external_user_id":"customer-1","limit":10}`
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			w := call("a", "a", "POST", "/v1/keys", create, "concurrent-create")
+			if w.Code != 201 && w.Code != 202 {
+				t.Errorf("provision returned %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	for range 2 {
+		w := call("a", "a", "POST", "/v1/keys", create, "concurrent-create")
+		if w.Code != 201 || !strings.Contains(w.Body.String(), "upstream-user-1") {
+			t.Fatalf("replay failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if creations.Load() != 1 || inference.Load() != 0 {
+		t.Fatal("provisioning made duplicate or inference call")
+	}
+	w := call("b", "b", "POST", "/v1/keys", create, "concurrent-create")
+	if w.Code != 201 || !strings.Contains(w.Body.String(), "upstream-user-2") {
+		t.Fatalf("second business failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := call("b", "a", "GET", "/v1/users", "", ""); w.Code != 401 {
+		t.Fatalf("cross-business token got %d", w.Code)
+	}
+	if w := call("b", "b", "GET", "/v1/keys/hash-1", "", ""); w.Code != 404 {
+		t.Fatalf("cross-business key got %d", w.Code)
+	}
+	wire := `{"model":"x/model","stream":true,"thinking":{"type":"adaptive"},"tools":[{"name":"test"}]}`
+	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+		w := call("a", "a", "POST", path, wire, "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "thinking") || firstWire.Load() != wire {
+			t.Fatalf("stream input/output changed for %s: %d %s", path, w.Code, w.Body.String())
+		}
+		id := w.Header().Get("X-Request-ID")
+		if w = call("b", "b", "GET", "/v1/requests/"+id+"/usage", "", ""); w.Code != 404 {
+			t.Fatalf("cross-business usage got %d", w.Code)
+		}
+		if w = call("a", "a", "GET", "/v1/requests/"+id+"/usage", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"cost_usd":"0"`) {
+			t.Fatalf("usage lost reported zero: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if w = call("a", "a", "GET", "/v1/models", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "x/audio") {
+		t.Fatalf("catalog missing media: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("a", "a", "GET", "/v1/usage", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"request_count":3`) {
+		t.Fatalf("summary: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("a", "a", "POST", "/v1/files", "{}", ""); w.Code != 200 {
+		t.Fatalf("file creation: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("b", "b", "GET", "/v1/files/file-a", "", ""); w.Code != 404 {
+		t.Fatalf("cross-business file: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("a", "a", "GET", "/v1/files/file-a", "", ""); w.Code != 200 {
+		t.Fatalf("owned file: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("a", "a", "POST", "/v1/guardrails", "{}", ""); w.Code != 403 {
+		t.Fatalf("guardrail write without scope: %d", w.Code)
+	}
+	if w = call("a", "a", "DELETE", "/v1/keys/hash-1", "", ""); w.Code != 200 {
+		t.Fatalf("revoke failed: %d %s", w.Code, w.Body.String())
+	}
+	if w = call("a", "a", "POST", "/v1/keys", create, "concurrent-create"); w.Code != 409 || strings.Contains(w.Body.String(), "upstream-user-1") {
+		t.Fatalf("revoked key secret remained replayable: %d", w.Code)
+	}
+}
+
+func TestBusinessTokenValidationInputs(t *testing.T) {
+	if !validBusinessLimit(0.001) || validBusinessLimit(0) || validBusinessLimit(-1) {
+		t.Fatal("spend limit validation wrong")
+	}
+	if !validBusinessExternalID("torve:user-123") || validBusinessExternalID("alice/bob") {
+		t.Fatal("external ID validation wrong")
+	}
+	raw := []byte(`{"data":[{"workspace_id":"1111"},{"workspace_id":"2222"}]}`)
+	if businessWorkspaceEnvelope(raw, "1111") {
+		t.Fatal("mixed workspace response accepted")
+	}
+
+}
+
+func TestIntegrationBusinessUncertainCreateReconcilesOrphan(t *testing.T) {
+	s := repairIntegrationServer(t)
+	ctx := context.Background()
+	workspace := "20000000-0000-4000-8000-000000000001"
+	cipher, e := s.vault.Encrypt([]byte("management"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.db.Exec(ctx, `INSERT INTO businesses(id,name,workspace_id,management_cipher,token_hash) VALUES('uncertain','Test',$1,$2,$3)`, workspace, cipher, hashAPIKey("test-business-token")); e != nil {
+		t.Fatal(e)
+	}
+	var name string
+	var createCalls, deleteCalls int
+	s.businessClient = &http.Client{Transport: businessTestTransport(func(r *http.Request) (*http.Response, error) {
+		data := `{"data":[]}`
+		status := http.StatusOK
+		switch r.Method {
+		case "POST":
+			createCalls++
+			var payload struct{ Name string }
+			if e := json.NewDecoder(r.Body).Decode(&payload); e != nil {
+				return nil, e
+			}
+			name = payload.Name
+			return nil, fmt.Errorf("connection dropped after submission")
+		case "GET":
+			if r.URL.Query().Get("workspace_id") != workspace {
+				t.Error("reconciliation missing workspace")
+			}
+			if r.URL.Query().Get("offset") == "0" {
+				data = fmt.Sprintf(`{"data":[{"name":%q,"hash":"orphan-key","workspace_id":%q}]}`, name, workspace)
+			}
+		case "DELETE":
+			deleteCalls++
+			if r.URL.Path != "/api/v1/keys/orphan-key" {
+				t.Errorf("unexpected cleanup %s", r.URL.Path)
+			}
+			status = http.StatusNoContent
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	mux := s.routes()
+	invoke := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/business/uncertain/v1/keys", strings.NewReader(`{"external_user_id":"user-1","limit":1}`))
+		r.Header.Set("Authorization", "Bearer test-business-token")
+		r.Header.Set("Idempotency-Key", "same-uncertain-op")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	for range 2 {
+		if w := invoke(); w.Code != 202 {
+			t.Fatalf("ambiguous create: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if createCalls != 1 {
+		t.Fatalf("ambiguous create was replayed %d times", createCalls)
+	}
+	if _, e = s.db.Exec(ctx, `UPDATE business_provisions SET updated_at=NOW()-INTERVAL '5 minutes' WHERE business_id='uncertain'`); e != nil {
+		t.Fatal(e)
+	}
+	s.reconcileBusinessProvisions(ctx)
+	if deleteCalls != 1 {
+		t.Fatalf("orphan revocations: %d", deleteCalls)
+	}
+	if w := invoke(); w.Code != 409 {
+		t.Fatalf("operation should be closed after orphan cleanup: %d %s", w.Code, w.Body.String())
+	}
+}

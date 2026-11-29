@@ -34,6 +34,7 @@ type Server struct {
 	activeRequests sync.Map
 	repairWorkers  chan struct{}
 	release        releaseCache
+	businessClient *http.Client
 }
 
 func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, error) {
@@ -75,6 +76,7 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 	go server.retentionLoop(ctx)
 	go server.driveBackupLoop(ctx)
 	go server.openRouterLoop(ctx)
+	go server.businessLoop(ctx)
 	return server, nil
 }
 
@@ -86,7 +88,7 @@ func (s *Server) Close() {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inference := r.Method == http.MethodPost && isInferencePath(r.URL.Path)
-		if inference {
+		if inference || strings.HasPrefix(r.URL.Path, "/business/") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		}
 		s.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), admissionServerKey{}, s)))
@@ -136,6 +138,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /v1/files/{id}/content", s.requireGatewayKey(http.HandlerFunc(s.openRouterResourceOrLegacy(s.handleAnthropicFileContent))))
 
 	s.registerOpenRouterResources(mux)
+	s.registerBusiness(mux)
 	s.registerAdminRoutes(mux)
 	s.registerPortableRoutes(mux)
 	s.registerDriveBackupRoutes(mux)

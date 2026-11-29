@@ -102,6 +102,9 @@ func (o *openRouterObserver) consumeJSON(raw []byte) {
 		return
 	}
 	o.observe(v)
+	if nested, ok := v["data"].(map[string]any); ok {
+		o.observe(nested)
+	}
 	if nested, ok := v["response"].(map[string]any); ok {
 		o.observe(nested)
 	}
@@ -113,6 +116,9 @@ func (o *openRouterObserver) consumeJSON(raw []byte) {
 	}
 }
 func (o *openRouterObserver) observe(v map[string]any) {
+	if id, ok := v["generation_id"].(string); ok && id != "" {
+		o.generation = id
+	}
 	if id, ok := v["id"].(string); ok && id != "" {
 		o.responseID = id
 		if strings.HasPrefix(id, "gen-") {

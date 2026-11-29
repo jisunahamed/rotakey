@@ -1,3 +1,4 @@
+import { BusinessPage } from "./BusinessPage";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { RepairAgentSettings, RepairHistory, RepairMetrics } from "./RepairAgent";
 import { DriveBackup } from "./DriveBackup";
@@ -597,6 +598,7 @@ function App() {
               <>
                 {route.page === "overview" && <><OverviewPage navigate={navigate} notify={notify} /><RepairMetrics /></>}
                 {route.page === "providers" && <ProvidersPage notify={notify} />}
+                {route.page === "business" && <BusinessPage notify={notify} />}
                 {route.page === "models" && <ModelsPage navigate={navigate} notify={notify} />}
                 {route.page === "playground" && <PlaygroundPage navigate={navigate} notify={notify} />}
                 {route.page === "requests" && <LogsPage />}
