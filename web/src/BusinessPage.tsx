@@ -29,6 +29,40 @@ type User = {
 
 type Audit = { action: string; subject: string; status: number; created_at: string };
 type Usage = { request_count: number; pending_count: number; cost_usd: string | null };
+type CatalogStatus = {
+  model_count: number;
+  checked_at: string;
+  changed_at: string;
+  stale: boolean;
+  last_refresh_failed: boolean;
+  changes: { added: string[]; removed: string[]; updated: string[] };
+};
+
+function BusinessCatalog({ baseURL, copy }: { baseURL: string; copy: (text: string, label: string) => Promise<void> }) {
+  const [status, setStatus] = useState<CatalogStatus>();
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let active = true;
+    void api<CatalogStatus>("/api/admin/businesses/catalog-status").then((value) => {
+      if (active) setStatus(value);
+    }).catch((error: unknown) => {
+      if (active) setMessage(errorMessage(error));
+    });
+    return () => { active = false; };
+  }, []);
+  const url = baseURL + "/v1/catalog/models";
+  return <section className="biz-block">
+    <div className="biz-row"><div><h3>Model catalog</h3><p>Use the business token to load model cards before provisioning a user.</p></div>
+      {status && <BusinessStatus text={status.last_refresh_failed ? "Refresh failed" : status.stale ? "Update due" : "Current"} />}</div>
+    <dl className="biz-endpoint"><dt>Catalog URL</dt><dd>
+      <code>{url}</code><Button variant="quiet" type="button" onClick={() => void copy(url, "Catalog URL")}><Copy size={14} /> Copy</Button>
+    </dd></dl>
+    {status ? <>
+      <BusinessMetrics items={[[ "Models", status.model_count.toLocaleString() ], [ "Last checked", new Date(status.checked_at).toLocaleDateString() ], [ "Last changed", new Date(status.changed_at).toLocaleDateString() ]]} />
+      <p>Latest revision: {status.changes.added.length} added, {status.changes.updated.length} updated, {status.changes.removed.length} removed.</p>
+    </> : <p role="status">{message || "Checking catalog status…"}</p>}
+  </section>;
+}
 
 export function BusinessPage({ notify }: { notify: (message: string, tone?: "success" | "danger") => void }) {
   const [view, setView] = useState<BusinessView>("Connection");
@@ -244,6 +278,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
                 <Button variant="quiet" type="button" onClick={() => setToken("")}>Hide token</Button></div>
             </div>}
           </section>
+          <BusinessCatalog baseURL={baseURL} copy={copy} />
         </div>}
 
         {current && (view === "Users" || view === "Usage" || view === "Activity") && <div className="biz-content">

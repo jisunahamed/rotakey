@@ -77,6 +77,7 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 	go server.driveBackupLoop(ctx)
 	go server.openRouterLoop(ctx)
 	go server.businessLoop(ctx)
+	go server.partnerCatalogLoop(ctx)
 	return server, nil
 }
 

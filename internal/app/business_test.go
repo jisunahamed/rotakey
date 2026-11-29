@@ -74,6 +74,11 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 		headers := http.Header{"Content-Type": {"application/json"}}
 		var response string
 		switch r.URL.Path {
+		case "/api/v1/models":
+			if r.Header.Get("Authorization") != "" || r.URL.Query().Get("output_modalities") != "all" {
+				t.Error("public catalog sent credentials or omitted modalities")
+			}
+			response = `{"data":[{"id":"x/vision","name":"Vision","architecture":{"input_modalities":["text","image"]},"supported_parameters":["tools"],"context_length":1000000,"pricing":{"prompt":"0.000001"}}]}`
 		case "/api/v1/keys":
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer management-") {
 				t.Errorf("wrong management auth")
@@ -131,6 +136,13 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 		return w
 	}
 	create := `{"external_user_id":"customer-1","limit":10}`
+	catalogRequest := httptest.NewRequest("GET", "/business/a/v1/catalog/models", nil)
+	catalogRequest.Header.Set("Authorization", "Bearer token-a")
+	catalog := httptest.NewRecorder()
+	mux.ServeHTTP(catalog, catalogRequest)
+	if catalog.Code != 200 || !strings.Contains(catalog.Body.String(), `"vision_input":true`) || creations.Load() != 0 {
+		t.Fatalf("catalog should work before provisioning: %d %s", catalog.Code, catalog.Body.String())
+	}
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {

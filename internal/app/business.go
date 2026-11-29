@@ -35,6 +35,7 @@ func (s *Server) loadBusiness(ctx context.Context, id string) (businessProfile, 
 func (s *Server) registerBusiness(mux *http.ServeMux) {
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireAdmin(h)) }
 	admin("GET /api/admin/businesses", s.listBusinesses)
+	admin("GET /api/admin/businesses/catalog-status", func(w http.ResponseWriter, r *http.Request) { s.servePartnerCatalog(w, r, true) })
 	admin("POST /api/admin/businesses", s.createBusiness)
 	admin("PATCH /api/admin/businesses/{id}", s.updateBusiness)
 	admin("POST /api/admin/businesses/{id}/verify", s.verifyBusiness)
@@ -345,6 +346,10 @@ func (s *Server) handleBusiness(w http.ResponseWriter, r *http.Request) {
 	p := r.PathValue("path")
 	if !validBusinessPath(p) {
 		businessNotFound(w)
+		return
+	}
+	if r.Method == http.MethodGet && (p == "v1/catalog/models" || p == "v1/catalog/status") {
+		s.servePartnerCatalog(w, r, p == "v1/catalog/status")
 		return
 	}
 	if businessManagementPath(p) {

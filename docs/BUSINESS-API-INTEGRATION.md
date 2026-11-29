@@ -121,3 +121,42 @@ Run local tests against disposable PostgreSQL and Redis using `TEST_DATABASE_URL
 - [OpenRouter scoped Management Keys](https://openrouter.ai/blog/announcements/scoped-management-keys/)
 - [OpenRouter key creation](https://openrouter.ai/docs/api/api-reference/api-keys/create-keys)
 - [OpenRouter generation metadata](https://openrouter.ai/docs/api/api-reference/generations/get-generation)
+
+## Model cards before user provisioning
+
+Torve can build its model picker before there are any Torve users or OpenRouter
+inference keys. Its backend uses the Business API token:
+
+```bash
+curl "$ROTAKEY_BUSINESS_URL/v1/catalog/models" \
+  -H "Authorization: Bearer $ROTAKEY_BUSINESS_TOKEN"
+```
+
+Render one card per `data[].id`. Each card includes `name`, `description`,
+`context_length`, `max_output_tokens`, input/output modalities, `tool_calling`,
+`vision_input`, OpenRouter's `pricing`, `supported_parameters`, and `endpoints`
+when provided. Null means the source did not provide the field. Vision refers to
+image input. Tools and pricing describe the catalog and can vary by endpoint.
+For text prices, OpenRouter's prompt and completion rates are USD per token.
+Multiply those fields by 1,000,000 to display USD per million tokens. Preserve
+decimal precision and show media prices using their own upstream units.
+Do not convert every pricing field to a token rate.
+
+This snapshot is the public OpenRouter discovery catalog. The user's available
+models may differ due to workspace policies or provider availability. After
+provisioning a user, continue using `GET /v1/models` with
+`X-Rotakey-User-Id` to validate access for that user.
+
+Rotakey checks the catalog about every 24 hours. Poll
+`GET /v1/catalog/status` with the same business token. When `revision` changes,
+download `/v1/catalog/models` and replace the old catalog atomically. Compare
+`checked_at` (last successful check) with `changed_at` (last content change).
+`changes` lists added, updated and removed IDs relative to
+`previous_revision`. If Torve missed multiple revisions, use the full
+snapshot. A failed refresh retains the last good catalog with status fields
+`last_refresh_failed`, `stale` and `attempted_at`. The Business Connection
+page displays the counts and update state. Keep the Business API token on the
+backend and publish only the card data through Torve's own site.
+
+See the [Torve model catalog API guide](TORVE-MODEL-CATALOG.md) for the standalone
+endpoint reference and a backend sync example.
