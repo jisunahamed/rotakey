@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { Building2, Check, ChevronRight, Copy, KeyRound, Plus, RefreshCw, Settings2 } from "lucide-react";
+import { Button, SectionHeader } from "./ui";
+import "./business.css";
 import { api } from "./api";
 import { errorMessage } from "./lib/format";
 
@@ -28,6 +31,8 @@ type Audit = { action: string; subject: string; status: number; created_at: stri
 type Usage = { request_count: number; pending_count: number; cost_usd: string | null };
 
 export function BusinessPage({ notify }: { notify: (message: string, tone?: "success" | "danger") => void }) {
+  const [view, setView] = useState<BusinessView>("Connection");
+  const [initial, setInitial] = useState(true);
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selected, setSelected] = useState("");
   const [users, setUsers] = useState<User[]>([]);
@@ -49,10 +54,22 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
   const reload = useCallback(async () => {
     const result = await api<{ data: Business[] }>(base);
     setBusinesses(result.data);
+    return result.data;
   }, []);
 
   useEffect(() => {
-    void reload().catch((error: unknown) => notify(errorMessage(error), "danger"));
+    let active = true;
+    void reload().then(([first]) => {
+      if (!active || !first) return;
+      setSelected(first.id);
+      setName(first.name);
+      setWorkspace(first.workspace_id);
+      setWrites(first.workspace_writes);
+      setCap(first.max_running);
+    }).catch((error: unknown) => {
+      if (active) notify(errorMessage(error), "danger");
+    }).finally(() => { if (active) setInitial(false); });
+    return () => { active = false; };
   }, [reload, notify]);
 
   const loadDetails = useCallback(async (id: string, pageOffset: number) => {
@@ -89,6 +106,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
 
   const select = (business?: Business) => {
     setSelected(business?.id ?? "");
+    setView(business ? "Connection" : "Settings");
     setKeyUsage(null);
     setOffset(0);
     setName(business?.name ?? "");
@@ -117,98 +135,187 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
     }
   };
 
-  return <section aria-label="Business">
-    <header className="page-header">
-      <div><h1>Business</h1><p>Connect an OpenRouter workspace and provision keys for your customers.</p></div>
-      <button type="button" disabled={busy} onClick={() => select()}>Add business</button>
-    </header>
-    {businesses.length > 0 && <ul aria-label="Businesses">
-      {businesses.map((business) => <li key={business.id}>
-        <button type="button" disabled={busy} aria-pressed={selected === business.id} onClick={() => select(business)}>
-          {business.name} · {business.active_user_count} active · {business.user_count} total
-        </button>
-      </li>)}
-    </ul>}
-    <div className="panel">
-      <h2>{current ? current.name : "New business"}</h2>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        void perform(async () => {
-          const payload = { name, workspace_id: workspace, management_key: management, workspace_writes: writes, max_running: cap };
-          if (current) {
-            await api(base + "/" + current.id, { method: "PATCH", json: payload });
-            setManagement("");
-            notify("Business settings saved.", "success");
-          } else {
-            const created = await api<{ id: string }>(base, { method: "POST", json: payload });
-            setSelected(created.id);
-            setManagement("");
-            notify("Business added.", "success");
-          }
-        });
-      }}>
-        <p><label>Business name <input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label></p>
-        <p><label>OpenRouter workspace ID <input required readOnly={Boolean(current)} value={workspace} onChange={(event) => setWorkspace(event.target.value)} /></label></p>
-        <p><label>{current ? "Replace Management Key" : "OpenRouter Management Key"} <input type="password" required={!current}
-          autoComplete="new-password" value={management} onChange={(event) => setManagement(event.target.value)} /></label></p>
-        <p><label>Maximum running requests <input type="number" required min={1} max={1000} value={cap} onChange={(event) => setCap(Number(event.target.value))} /></label></p>
-        <p><label><input type="checkbox" checked={writes} onChange={(event) => setWrites(event.target.checked)} /> Allow workspace settings writes</label></p>
-        <button disabled={busy} type="submit">{current ? "Save settings" : "Create business"}</button>
-      </form>
+  const copy = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(label + " copied.", "success");
+    } catch {
+      notify("Clipboard unavailable. Select and copy the value manually.", "danger");
+    }
+  };
+  const path = current ? base + "/" + current.id : base;
+  const baseURL = current ? location.origin + current.base_path : "";
+  const save = () => perform(async () => {
+    const json = { name, workspace_id: workspace, management_key: management, workspace_writes: writes, max_running: cap };
+    if (current) {
+      await api(path, { method: "PATCH", json });
+      notify("Business settings saved.", "success");
+    } else {
+      const business = await api<{ id: string }>(path, { method: "POST", json });
+      setSelected(business.id);
+      setView("Connection");
+      notify("Business added.", "success");
+    }
+    setManagement("");
+  });
+
+  return <div className="biz-page">
+    <SectionHeader level={1} title="Business" meta="Manage partner workspaces and customer access"
+      actions={<Button type="button" disabled={busy || initial} onClick={() => select()}><Plus size={16} /> Add business</Button>} />
+    <div className="biz-workspace">
+      <aside className="biz-directory" aria-label="Business directory">
+        <div className="biz-directory-head"><h2>Directory</h2><span>{businesses.length}</span></div>
+        {initial ? <p className="biz-directory-note" role="status">Loading businesses…</p> :
+          businesses.length === 0 ? <p className="biz-directory-note">Your businesses will appear here.</p> :
+            businesses.map((business) =>
+              <button className="biz-directory-item" type="button" key={business.id} disabled={busy}
+                aria-pressed={selected === business.id} onClick={() => select(business)}>
+                <span className="biz-icon"><Building2 size={17} /></span>
+                <span><strong>{business.name}</strong><small>{business.active_user_count.toLocaleString()} active users</small></span>
+                <ChevronRight size={15} />
+              </button>)}
+      </aside>
+
+      <section className="biz-detail" aria-label={current?.name ?? "New business"}>
+        <header className="biz-detail-head">
+          <span className="biz-icon"><Building2 size={22} /></span>
+          <div><h2>{current?.name ?? "Connect a business"}</h2>
+            <p>{current ? "OpenRouter workspace" : "Add a partner’s OpenRouter workspace to provision customer keys."}</p></div>
+          {current && <BusinessStatus text={current.verified_at ? "Verified" : "Needs verification"} />}
+        </header>
+        {current && <nav aria-label="Business details" className="biz-tabs">
+          {businessViews.map((item) => <button key={item} type="button" disabled={busy}
+            aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}
+        </nav>}
+
+        {(!current || view === "Settings") && <div className="biz-content">
+          {current && <h3>Workspace settings</h3>}
+          <form className="biz-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+            <label><span>Business name</span><input required maxLength={120} placeholder="Torve AI"
+              value={name} onChange={(event) => setName(event.target.value)} /></label>
+            <label><span>OpenRouter workspace ID</span><input required readOnly={Boolean(current)} placeholder="Paste workspace UUID"
+              value={workspace} onChange={(event) => setWorkspace(event.target.value)} /></label>
+            <label><span>{current ? "Replace Management Key" : "OpenRouter Management Key"}</span>
+              <input type="password" required={!current} autoComplete="new-password" value={management}
+                placeholder={current ? "Leave blank to keep the saved key" : "Paste workspace Management Key"}
+                onChange={(event) => setManagement(event.target.value)} />
+              <small>Use a workspace-scoped key with permission to create inference keys.</small>
+            </label>
+            <label><span>Maximum running requests</span><input type="number" required min={1} max={1000}
+              value={cap} onChange={(event) => setCap(Number(event.target.value))} /></label>
+            <label className="biz-checkbox"><input type="checkbox" checked={writes} onChange={(event) => setWrites(event.target.checked)} />
+              <span>Allow workspace settings writes</span></label>
+            <div className="biz-form-footer">
+              <Button disabled={busy || initial} type="submit"><Settings2 size={15} />{current ? "Save settings" : "Create business"}</Button>
+            </div>
+          </form>
+        </div>}
+
+        {current && view === "Connection" && <div className="biz-content">
+          <section className="biz-block">
+            <div className="biz-row"><div><h3>Workspace access</h3><p>Checks Management Key access without running a model.</p></div>
+              <Button variant="quiet" type="button" disabled={busy} onClick={() => void perform(async () => {
+                await api(path + "/verify", { method: "POST", json: {} });
+                notify("Workspace access verified.", "success");
+              })}><RefreshCw size={15} /> Verify connection</Button></div>
+            <dl className="biz-endpoint"><dt>Business base URL</dt><dd>
+              <code>{baseURL}</code><Button variant="quiet" type="button" onClick={() => void copy(baseURL, "Base URL")}><Copy size={14} /> Copy</Button>
+            </dd></dl>
+          </section>
+          <section className="biz-block">
+            <div className="biz-row"><div><h3>Business API token</h3><p>Use this token on your backend to provision users and send requests.</p></div>
+              <BusinessStatus text={current.has_token ? "Active" : "No token"} /></div>
+            <div className="biz-actions">
+              <Button type="button" disabled={busy} onClick={() => {
+                if (current.has_token && !window.confirm("Replace this business token? Requests using the old token will stop working.")) return;
+                void perform(async () => {
+                  const result = await api<{ token: string }>(path + "/token", { method: "POST", json: {} });
+                  setToken(result.token);
+                });
+              }}><KeyRound size={15} />{current.has_token ? "Rotate business token" : "Create business token"}</Button>
+              {current.has_token && <Button variant="danger" type="button" disabled={busy} onClick={() => {
+                if (!window.confirm("Revoke this business token? The partner backend will lose access.")) return;
+                void perform(async () => { await api(path + "/token", { method: "DELETE" }); setToken(""); });
+              }}>Revoke</Button>}
+            </div>
+            {token && <div className="biz-secret">
+              <label><span>Save this token now. It is shown once.</span><input readOnly value={token} onFocus={(event) => event.target.select()} /></label>
+              <div className="biz-actions"><Button variant="quiet" type="button" onClick={() => void copy(token, "Token")}><Copy size={14} /> Copy token</Button>
+                <Button variant="quiet" type="button" onClick={() => setToken("")}>Hide token</Button></div>
+            </div>}
+          </section>
+        </div>}
+
+        {current && (view === "Users" || view === "Usage" || view === "Activity") && <div className="biz-content">
+          {detailError && <p role="alert" className="biz-error">{detailError} <Button variant="quiet" disabled={busy} onClick={() => void perform(async () => {
+            const details = await loadDetails(current.id, offset);
+            setUsers(details.users);
+            setAudit(details.audit);
+            setUsage(details.usage);
+            setDetailError("");
+          })}>Retry</Button></p>}
+          {loadingDetails && <p role="status" className="biz-empty">Loading business data…</p>}
+          {!loadingDetails && !detailError && view === "Users" && <>
+            <div className="biz-row"><h3>Users</h3><p>{current.active_user_count.toLocaleString()} active / {current.user_count.toLocaleString()} total</p></div>
+            {users.length === 0 ? <p className="biz-empty">Provision a user through the Business API to see their key here.</p> :
+              <div className="biz-table" tabIndex={0} aria-label="User keys"><table>
+                <thead><tr><th scope="col">External user ID</th><th scope="col">Status</th><th scope="col">Limit</th><th scope="col">OpenRouter usage</th></tr></thead>
+                <tbody>{users.map((user) => <tr key={user.user_id}>
+                  <th scope="row"><strong>{user.external_user_id}</strong><code>{user.user_id}</code></th>
+                  <td><BusinessStatus text={user.status ?? "Pending"} /></td><td>{dollars(user.limit)}</td>
+                  <td>{user.key_hash && user.status !== "revoked" ? <Button variant="quiet" disabled={busy} type="button" onClick={() => void perform(async () => {
+                    const result = await api<{ data: { usage?: number; usage_daily?: number; usage_monthly?: number } }>(path + "/keys/" + encodeURIComponent(user.key_hash!));
+                    setKeyUsage({ user: user.external_user_id, usage: result.data.usage, daily: result.data.usage_daily, monthly: result.data.usage_monthly });
+                  })}>View usage</Button> : "—"}</td>
+                </tr>)}</tbody>
+              </table></div>}
+            {keyUsage && <div className="biz-block" role="status"><h3>{keyUsage.user} · key-wide spend</h3>
+              <BusinessMetrics items={[["Total", dollars(keyUsage.usage)], ["Today", dollars(keyUsage.daily)], ["This month", dollars(keyUsage.monthly)]]} /></div>}
+            {current.user_count > 25 && <div className="biz-row"><span>Page {offset / 25 + 1} of {Math.ceil(current.user_count / 25)}</span>
+              <div className="biz-actions"><Button variant="quiet" disabled={offset === 0 || busy} onClick={() => setOffset(offset - 25)}>Previous</Button>
+                <Button variant="quiet" disabled={offset + 25 >= current.user_count || busy} onClick={() => setOffset(offset + 25)}>Next</Button></div></div>}
+          </>}
+          {!loadingDetails && !detailError && view === "Usage" && <>
+            <h3>Usage through Rotakey</h3>
+            {usage && <><BusinessMetrics items={[["30-day requests", usage.request_count.toLocaleString()], ["Pending settlement", usage.pending_count.toLocaleString()], ["30-day cost", dollars(usage.cost_usd)]]} />
+              <div className="biz-row biz-block"><span>Lifetime observed cost</span><strong>{dollars(current.observed_cost_usd)}</strong></div></>}
+            <p>Calls sent directly to OpenRouter appear in each user’s key-wide usage.</p>
+          </>}
+          {!loadingDetails && !detailError && view === "Activity" && <>
+            <h3>Management activity</h3>
+            {audit.length === 0 ? <p className="biz-empty">No management events yet.</p> :
+              <ol className="biz-activity">{audit.map((entry, index) => <li key={index}>
+                <span className="biz-activity-icon"><Check size={14} aria-hidden="true" /></span>
+                <div><strong>{activityLabel(entry.action)}</strong>{entry.subject && <code>{entry.subject}</code>}</div>
+                <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
+                <BusinessStatus text={String(entry.status)} />
+              </li>)}</ol>}
+          </>}
+        </div>}
+      </section>
     </div>
-    {current && <div className="panel">
-      <h2>Connection</h2>
-      <p>Base URL <code>{location.origin}{current.base_path}</code></p>
-      <p>{current.verified_at ? "Metadata access verified" : "Verification pending"} · {current.has_token ? "Business token active" : "No business token"}</p>
-      <button disabled={busy} type="button" onClick={() => void perform(async () => {
-        await api(base + "/" + current.id + "/verify", { method: "POST", json: {} });
-        notify("Workspace metadata access verified.", "success");
-      })}>Verify connection</button>{" "}
-      <button disabled={busy} type="button" onClick={() => {
-        if (current.has_token && !window.confirm("Replace the current business token? Update the Torve backend immediately.")) return;
-        void perform(async () => {
-          const result = await api<{ token: string }>(base + "/" + current.id + "/token", { method: "POST", json: {} });
-          setToken(result.token);
-        });
-      }}>{current.has_token ? "Rotate business token" : "Create business token"}</button>{" "}
-      {current.has_token && <button disabled={busy} type="button" onClick={() => {
-        if (!window.confirm("Revoke the current business token? Torve calls will stop until a new token is configured.")) return;
-        void perform(async () => {
-          await api(base + "/" + current.id + "/token", { method: "DELETE" });
-          setToken("");
-        });
-      }}>Revoke business token</button>}
-      {token && <p><label>Copy this token to the Torve backend <input readOnly value={token} onFocus={(event) => event.target.select()} /></label>{" "}
-        <button type="button" onClick={() => setToken("")}>Hide token</button></p>}
-    </div>}
-    {current && <>
-      {detailError && <p role="alert">{detailError}</p>}
-      {loadingDetails && <p role="status">Loading business data…</p>}
-      <div className="panel">
-        <h2>Users</h2>
-        <p>{current.active_user_count} active · {current.user_count} total</p>
-        <table><thead><tr><th>Torve user ID</th><th>Rotakey user ID</th><th>Key status</th><th>Limit (USD)</th><th>Upstream usage</th></tr></thead>
-          <tbody>{users.map((user) => <tr key={user.user_id}><td>{user.external_user_id}</td><td><code>{user.user_id}</code></td>
-            <td>{user.status ?? "Provisioning pending"}</td><td>{user.limit ?? "—"}</td>
-            <td>{user.key_hash && user.status !== "revoked" && <button disabled={busy} type="button" onClick={() => void perform(async () => {
-              const result = await api<{ data: { usage?: number; usage_daily?: number; usage_monthly?: number } }>(
-                base + "/" + current.id + "/keys/" + encodeURIComponent(user.key_hash!));
-              setKeyUsage({ user: user.external_user_id, usage: result.data.usage, daily: result.data.usage_daily, monthly: result.data.usage_monthly });
-            })}>View key-wide usage</button>}</td></tr>)}</tbody></table>
-        {keyUsage && <p role="status">{keyUsage.user} · OpenRouter key-wide spend (USD) · Total {keyUsage.usage ?? "—"} · Daily {keyUsage.daily ?? "—"} · Monthly {keyUsage.monthly ?? "—"}</p>}
-        <button type="button" disabled={offset === 0 || loadingDetails || busy} onClick={() => setOffset(offset - 25)}>Previous</button>{" "}
-        <button type="button" disabled={offset + 25 >= current.user_count || loadingDetails || busy} onClick={() => setOffset(offset + 25)}>Next</button>
-      </div>
-      <div className="panel">
-        <h2>Usage</h2>
-        <p>Lifetime observed cost (USD) {current.observed_cost_usd ?? "—"}</p>
-        {usage && <p>Last 30 days · {usage.request_count} requests · {usage.pending_count} pending · {usage.cost_usd ?? "—"} USD</p>}
-      </div>
-      <div className="panel">
-        <h2>Management history</h2>
-        {audit.length === 0 ? <p>No management activity yet.</p> : <ul>{audit.map((entry, index) =>
-          <li key={index}>{new Date(entry.created_at).toLocaleString()} · {entry.action} · {entry.status} {entry.subject && <code>{entry.subject}</code>}</li>)}</ul>}
-      </div>
-    </>}
-  </section>;
+  </div>;
+}
+
+const businessViews = ["Connection", "Users", "Usage", "Activity", "Settings"] as const;
+type BusinessView = typeof businessViews[number];
+
+function BusinessStatus({ text }: { text: string }) {
+  const label = text.replaceAll("_", " ");
+  const positive = text === "Verified" || text.toLowerCase() === "active" || /^2\d\d$/.test(text);
+  return <span className="biz-status" data-positive={positive}><span aria-hidden="true" />{label}</span>;
+}
+
+function dollars(value?: string | number | null) {
+  if (value == null) return "—";
+  return "$" + Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+}
+
+function BusinessMetrics({ items }: { items: [string, string][] }) {
+  return <dl className="biz-metrics">{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function activityLabel(action: string) {
+  const label = action.replaceAll(".", " ").replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
 }
