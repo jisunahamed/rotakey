@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, Check, ChevronRight, Copy, KeyRound, Plus, RefreshCw, Settings2 } from "lucide-react";
 import { Button, SectionHeader } from "./ui";
 import "./business.css";
@@ -28,9 +28,17 @@ type User = {
   limit: string | null;
 };
 
-type Audit = { action: string; subject: string; status: number; created_at: string };
+type Audit = {
+  id: number;
+  action: string;
+  subject: string;
+  status: number;
+  created_at: string;
+  details?: { revision?: string; model_count?: number; public_id?: string; public_name?: string };
+};
 type Usage = { request_count: number; pending_count: number; cost_usd: string | null };
 type CatalogStatus = {
+  revision: string;
   model_count: number;
   checked_at: string;
   changed_at: string;
@@ -39,7 +47,157 @@ type CatalogStatus = {
   stale: boolean;
   last_refresh_failed: boolean;
   changes: { added: string[]; removed: string[]; updated: string[] };
+  provider_details_count: number;
+  details_checked_at?: string;
+  details_failures: number;
+  detail_source_failures?: string[];
 };
+
+const businessModelsAPI = "/api/admin/businesses/catalog-models";
+const modelFields = [
+  ["pricing", "Published pricing"], ["supported_parameters", "Supported parameters"],
+  ["per_request_limits", "Request limits"], ["supported_voices", "Voices"],
+  ["endpoints", "OpenRouter API paths"], ["provider_details", "Provider endpoints"],
+  ["image_catalog", "Image catalog"], ["speech_catalog", "Speech catalog"],
+  ["upstream_metadata", "Full OpenRouter record"],
+] as const;
+type BusinessModel = Partial<Record<typeof modelFields[number][0], unknown>> & {
+  id: string;
+  name: string;
+  description?: string;
+  upstream_id?: string;
+  upstream_name?: string;
+  model_type?: string;
+  context_length?: number | null;
+  max_output_tokens?: number | null;
+  input_modalities?: string[] | null;
+  output_modalities?: string[] | null;
+  tool_calling?: boolean | null;
+  vision_input?: boolean | null;
+  inference_endpoints?: string[] | null;
+};
+
+function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: string, label: string) => Promise<void> }) {
+  const [catalog, setCatalog] = useState<CatalogStatus & { data: BusinessModel[] }>();
+  const [query, setQuery] = useState("");
+  const [modality, setModality] = useState("");
+  const [page, setPage] = useState(0);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [publicID, setPublicID] = useState("");
+  const [publicName, setPublicName] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const modelDetails = useRef<HTMLElement>(null);
+  const load = useCallback(async () => {
+    setBusy(true);
+    setError("");
+    try {
+      setCatalog(await api<CatalogStatus & { data: BusinessModel[] }>(businessModelsAPI));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const all = catalog?.data ?? [];
+  const modalities = [...new Set(all.flatMap((model) => model.output_modalities ?? []))].sort();
+  const needle = query.trim().toLowerCase();
+  const filtered = all.filter((model) => (!modality || model.output_modalities?.includes(modality))
+    && [model.id, model.name, model.upstream_id, model.upstream_name].some((value) => value?.toLowerCase().includes(needle)));
+  const pageSize = 25;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  const model = all.find((item) => (item.upstream_id ?? item.id) === selectedModel);
+  useEffect(() => {
+    if (selectedModel) modelDetails.current?.focus();
+  }, [selectedModel]);
+  const flag = (value?: boolean | null) => value == null ? "Unknown" : value ? "Yes" : "No";
+
+  return <div className="biz-content">
+    <section className="biz-block">
+      <div className="biz-row"><div><h3>Models</h3><p>Public OpenRouter discovery catalog shared with Business integrations.</p></div>
+        <Button variant="quiet" disabled={busy} onClick={() => void load()}><RefreshCw size={15} /> Reload snapshot</Button></div>
+      {error && <p className="biz-error" role="alert">{error}</p>}
+      {!catalog && busy && <p role="status">Loading model catalog…</p>}
+      {catalog && <>
+        <BusinessMetrics items={[
+          ["Models", catalog.model_count.toLocaleString()],
+          ["Provider details saved", `${catalog.provider_details_count ?? 0} / ${catalog.model_count}`],
+          ["Catalog checked", new Date(catalog.checked_at).toLocaleString()],
+          ["Provider details checked", catalog.details_checked_at ? new Date(catalog.details_checked_at).toLocaleString() : "Pending"],
+        ]} />
+        {catalog.stale && <p role="status">Showing the last saved catalog. The current OpenRouter refresh is due or failed.</p>}
+        {!!catalog.details_failures && <p role="status">{catalog.details_failures} provider detail requests failed in the latest check. Previous details are shown where available.</p>}
+        {!!catalog.detail_source_failures?.length && <p role="status">Could not refresh {catalog.detail_source_failures.join(", ")}.</p>}
+        <div className="biz-row"><code className="biz-revision">{catalog.revision}</code>
+          <a href={businessModelsAPI + "?revision=" + encodeURIComponent(catalog.revision)} target="_blank" rel="noreferrer">Open saved JSON</a></div>
+        <div className="biz-form biz-model-filters">
+          <label><span>Search models</span><input type="search" value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} /></label>
+          <label><span>Output modality</span><select value={modality} onChange={(event) => { setModality(event.target.value); setPage(0); }}>
+            <option value="">All modalities</option>{modalities.map((value) => <option key={value}>{value}</option>)}
+          </select></label>
+        </div>
+        {filtered.length > 0 ? <div className="biz-table" tabIndex={0} aria-label="Business model catalog"><table>
+          <thead><tr><th scope="col">Published model</th><th scope="col">Output</th><th scope="col">Context</th><th scope="col">Provider details</th></tr></thead>
+          <tbody>{filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((item) => <tr key={item.id}>
+            <th scope="row"><Button type="button" variant="quiet" aria-pressed={selectedModel === (item.upstream_id ?? item.id)} onClick={() => {
+              setSelectedModel(item.upstream_id ?? item.id);
+              setPublicID(item.id);
+              setPublicName(item.name);
+              setSaved(false);
+              setError("");
+            }}>{item.name}</Button><code>{item.id}</code></th>
+            <td>{item.output_modalities?.join(", ") || "Unknown"}</td><td>{item.context_length?.toLocaleString() ?? "Unknown"}</td>
+            <td>{item.provider_details ? "Saved" : "Unavailable"}</td>
+          </tr>)}</tbody>
+        </table></div> : <p className="biz-empty">No models match your filters.</p>}
+        {filtered.length > pageSize && <div className="biz-row"><span>Page {currentPage + 1} of {Math.ceil(filtered.length / pageSize)}</span>
+          <div className="biz-actions"><Button variant="quiet" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+            <Button variant="quiet" disabled={(currentPage + 1) * pageSize >= filtered.length} onClick={() => setPage(currentPage + 1)}>Next</Button></div></div>}
+      </>}
+    </section>
+    {model && <section className="biz-block" ref={modelDetails} tabIndex={-1} aria-label="Selected model details">
+      <div className="biz-row"><div><h3>{model.name}</h3><code>{model.id}</code></div>
+        <Button variant="quiet" onClick={() => void copy(baseURL + "/v1/models/" + model.id.split("/").map(encodeURIComponent).join("/"), "Model URL")}>Copy model URL</Button></div>
+      {model.description && <p>{model.description}</p>}
+      <BusinessMetrics items={[
+        ["Maximum output", model.max_output_tokens?.toLocaleString() ?? "Unknown"],
+        ["Input modalities", model.input_modalities?.join(", ") || "Unknown"],
+        ["Tool calling", flag(model.tool_calling)], ["Vision input", flag(model.vision_input)],
+      ]} />
+      <p>Inference endpoints {model.inference_endpoints?.join(", ") || "unavailable"}</p>
+      <form className="biz-form" onSubmit={(event) => {
+        event.preventDefault();
+        setError("");
+        setSaved(false);
+        setBusy(true);
+        void api("/api/admin/businesses/catalog-identity", {
+          method: "PUT", json: { upstream_id: selectedModel, public_id: publicID, public_name: publicName },
+        }).then(() => {
+          setSaved(true);
+          return load();
+        }).catch((failure: unknown) => {
+          setError(errorMessage(failure));
+          setBusy(false);
+        });
+      }}>
+        <div className="biz-model-form-title"><h4>Public identity</h4>
+          <p>Changes apply to all Business integrations and their users. Leave fields blank to restore OpenRouter defaults.</p>
+        </div>
+        <label><span>Public model ID</span><input value={publicID} placeholder={model.upstream_id ?? model.id} maxLength={255} onChange={(event) => { setPublicID(event.target.value); setSaved(false); }} /></label>
+        <label><span>Public display name</span><input value={publicName} placeholder={model.upstream_name ?? model.name} maxLength={256} onChange={(event) => { setPublicName(event.target.value); setSaved(false); }} /></label>
+        <div className="biz-form-footer"><Button type="submit" disabled={busy}>Save public identity</Button></div>
+        {saved && <p role="status">Public identity saved.</p>}
+        {error && <p className="biz-error" role="alert">{error}</p>}
+      </form>
+      {modelFields.map(([key, label]) => <details className="biz-model-detail" key={key}>
+        <summary>{label}{model[key] == null ? " · unavailable" : ""}</summary>
+        {model[key] == null ? <p>OpenRouter did not return this information for the saved snapshot.</p> : <pre>{JSON.stringify(model[key], null, 2)}</pre>}
+      </details>)}
+    </section>}
+  </div>;
+}
 
 function BusinessCatalog({ baseURL, copy }: { baseURL: string; copy: (text: string, label: string) => Promise<void> }) {
   const [status, setStatus] = useState<CatalogStatus>();
@@ -208,7 +366,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
       });
     }
     return () => { mounted = false; };
-  }, [selected, offset, loadDetails]);
+  }, [selected, offset, view, loadDetails]);
 
   const select = (business?: Business) => {
     setSelected(business?.id ?? "");
@@ -354,6 +512,8 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
           <CatalogWebhook key={current.id} path={path} />
         </div>}
 
+        {current && view === "Models" && <BusinessModels key={current.id} baseURL={baseURL} copy={copy} />}
+
         {current && (view === "Users" || view === "Usage" || view === "Activity") && <div className="biz-content">
           {detailError && <p role="alert" className="biz-error">{detailError} <Button variant="quiet" disabled={busy} onClick={() => void perform(async () => {
             const details = await loadDetails(current.id, offset);
@@ -390,13 +550,21 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
             <p>Calls sent directly to OpenRouter appear in each user’s key-wide usage.</p>
           </>}
           {!loadingDetails && !detailError && view === "Activity" && <>
-            <h3>Management activity</h3>
+            <div className="biz-row"><h3>Business activity</h3>
+              <Button variant="quiet" disabled={busy} onClick={() => void perform(async () => {})}><RefreshCw size={15} /> Refresh activity</Button>
+            </div>
             {audit.length === 0 ? <p className="biz-empty">No management events yet.</p> :
-              <ol className="biz-activity">{audit.map((entry, index) => <li key={index}>
+              <ol className="biz-activity">{audit.map((entry) => <li key={entry.id}>
                 <span className="biz-activity-icon"><Check size={14} aria-hidden="true" /></span>
-                <div><strong>{activityLabel(entry.action)}</strong>{entry.subject && <code>{entry.subject}</code>}</div>
+                <div><strong>{activityLabel(entry.action)}</strong>
+                  {entry.subject && entry.subject !== entry.details?.revision && <code>{entry.subject}</code>}
+                  {entry.details?.public_id && <code>{entry.details.public_id}</code>}
+                  {entry.details?.public_name && <p>{entry.details.public_name}</p>}
+                  {entry.details?.model_count != null && <p>{entry.details.model_count.toLocaleString()} models</p>}
+                  {entry.details?.revision && <a href={businessModelsAPI + "?revision=" + encodeURIComponent(entry.details.revision)} target="_blank" rel="noreferrer">Snapshot {entry.details.revision.slice(0, 12)}</a>}
+                </div>
                 <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
-                <BusinessStatus text={String(entry.status)} />
+                <BusinessStatus text={entry.status === 0 ? "No response" : entry.action === "business.catalog_webhook.unacknowledged" ? "No acknowledgement" : String(entry.status)} />
               </li>)}</ol>}
           </>}
         </div>}
@@ -405,7 +573,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
   </div>;
 }
 
-const businessViews = ["Connection", "Users", "Usage", "Activity", "Settings"] as const;
+const businessViews = ["Connection", "Models", "Users", "Usage", "Activity", "Settings"] as const;
 type BusinessView = typeof businessViews[number];
 
 function BusinessStatus({ text }: { text: string }) {

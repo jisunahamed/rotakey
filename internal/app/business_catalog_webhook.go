@@ -71,7 +71,7 @@ func (s *Server) adminBusinessCatalogWebhook(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	catalog, err := s.loadPartnerCatalog(ctx)
+	catalog, err := s.readPartnerCatalog(ctx, true)
 	if err != nil || catalog.Revision == "" || catalog.SchemaVersion != partnerCatalogSchema {
 		writeError(w, 503, "catalog_unavailable", "Wait for the current model catalog to sync, then try again.")
 		return
@@ -83,6 +83,7 @@ func (s *Server) adminBusinessCatalogWebhook(w http.ResponseWriter, r *http.Requ
 	}
 	status, acknowledged := s.sendCatalogWebhook(ctx, catalogWebhookDelivery{business: id, destination: endpoint.String(), secret: cipher}, catalog, true)
 	if status/100 != 2 {
+		s.logBusinessCatalog(ctx, id, "business.catalog_webhook.verification_failed", catalog, status)
 		message := "The receiver could not be reached to verify the webhook."
 		if status != 0 {
 			message = fmt.Sprintf("The receiver returned HTTP %d. Check the callback URL and the receiver's signing secret.", status)
@@ -91,6 +92,7 @@ func (s *Server) adminBusinessCatalogWebhook(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !acknowledged {
+		s.logBusinessCatalog(ctx, id, "business.catalog_webhook.unacknowledged", catalog, status)
 		writeError(w, 422, "webhook_acknowledgement_missing", "The receiver did not acknowledge the signed catalog event.")
 		return
 	}
@@ -112,7 +114,7 @@ func (s *Server) adminBusinessCatalogWebhook(w http.ResponseWriter, r *http.Requ
 		businessDBError(w)
 		return
 	}
-	s.logBusiness(ctx, id, "business.catalog_webhook.verified", "", 200)
+	s.logBusinessCatalog(ctx, id, "business.catalog_webhook.verified", catalog, status)
 	writeJSON(w, 200, map[string]any{"enabled": true, "url": endpoint.String(), "delivered_revision": catalog.Revision, "last_status": status, "delivered_at": deliveredAt})
 }
 
@@ -159,12 +161,14 @@ func (s *Server) businessCatalogWebhook(w http.ResponseWriter, r *http.Request, 
 			businessDBError(w)
 			return
 		}
+		s.logBusiness(ctx, b.ID, "business.catalog_webhook.registered", "", 200)
 		writeJSON(w, 200, map[string]any{"enabled": true, "url": endpoint.String()})
 	case http.MethodDelete:
 		if _, err := s.db.Exec(ctx, `DELETE FROM business_catalog_webhooks WHERE business_id=$1`, b.ID); err != nil {
 			businessDBError(w)
 			return
 		}
+		s.logBusiness(ctx, b.ID, "business.catalog_webhook.removed", "", 204)
 		w.WriteHeader(204)
 	default:
 		businessNotFound(w)
@@ -190,7 +194,7 @@ func (s *Server) partnerCatalogWebhookLoop(ctx context.Context) {
 }
 
 func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
-	catalog, err := s.loadPartnerCatalog(ctx)
+	catalog, err := s.readPartnerCatalog(ctx, true)
 	if err != nil || catalog.Revision == "" || catalog.SchemaVersion != partnerCatalogSchema {
 		return
 	}
@@ -213,11 +217,17 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 		if err != nil || claimed.RowsAffected() != 1 {
 			continue
 		}
-		status, _ := s.sendCatalogWebhook(ctx, delivery, catalog, false)
-		if status/100 == 2 {
+		status, accepted := s.sendCatalogWebhook(ctx, delivery, catalog, false)
+		if accepted {
+			s.logBusinessCatalog(ctx, delivery.business, "business.catalog_webhook.delivered", catalog, status)
 			_, _ = s.db.Exec(ctx, `UPDATE business_catalog_webhooks SET last_status=$2,delivered_revision=$3,delivered_at=NOW() WHERE config_id=$1`,
 				delivery.id, status, catalog.Revision)
 		} else {
+			action := "business.catalog_webhook.failed"
+			if status/100 == 2 {
+				action = "business.catalog_webhook.unacknowledged"
+			}
+			s.logBusinessCatalog(ctx, delivery.business, action, catalog, status)
 			_, _ = s.db.Exec(ctx, `UPDATE business_catalog_webhooks SET last_status=NULLIF($2,0),next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE config_id=$1`, delivery.id, status)
 		}
 	}
@@ -232,7 +242,7 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 	body := encodeBusinessJSON(map[string]any{
 		"type": "catalog.updated", "event_id": eventID,
 		"business_id": delivery.business, "revision": catalog.Revision, "previous_revision": catalog.PreviousRevision,
-		"model_count": len(catalog.Data), "checked_at": catalog.CheckedAt, "changed_at": catalog.ChangedAt,
+		"model_count": catalog.ModelCount, "checked_at": catalog.CheckedAt, "changed_at": catalog.ChangedAt,
 		"catalog_path": "/v1/catalog/models", "changes": catalog.Changes,
 	})
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
@@ -257,13 +267,20 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 		return 0, false
 	}
 	defer res.Body.Close()
-	if !verify || res.StatusCode/100 != 2 {
+	if res.StatusCode/100 != 2 {
 		return res.StatusCode, false
 	}
 	raw, truncated, err := boundedBody(res.Body, 64<<10)
 	var ack struct {
-		OK      bool   `json:"ok"`
-		EventID string `json:"eventId"`
+		OK         bool   `json:"ok"`
+		EventID    string `json:"eventId"`
+		SyncResult struct {
+			Error string `json:"error"`
+		} `json:"syncResult"`
 	}
-	return res.StatusCode, err == nil && !truncated && json.Unmarshal(raw, &ack) == nil && ack.OK && ack.EventID == eventID
+	decoded := err == nil && !truncated && json.Unmarshal(raw, &ack) == nil
+	if ack.SyncResult.Error != "" {
+		return res.StatusCode, false
+	}
+	return res.StatusCode, !verify || (decoded && ack.OK && ack.EventID == eventID)
 }

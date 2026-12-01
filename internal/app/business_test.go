@@ -143,6 +143,86 @@ func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
 	}
 }
 
+func TestIntegrationBusinessCatalogHistoryAndPublicIdentity(t *testing.T) {
+	s := repairIntegrationServer(t)
+	ctx := context.Background()
+	_, err := s.db.Exec(ctx, `INSERT INTO businesses(id,name,workspace_id,management_cipher,token_hash)
+ VALUES('catalog-test','Catalog test','10000000-0000-4000-8000-000000000010',$1,$2)`,
+		[]byte("catalog-only"), hashAPIKey("catalog-test-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := decodePartnerCatalog([]byte(`{"data":[{"id":"upstream/model","name":"Original","pricing":{"prompt":"0.000001"}},{"id":"upstream/second"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards[0].ProviderDetails = json.RawMessage(`{"data":{"id":"upstream/model","endpoints":[{"provider_name":"test"}]}}`)
+	initial := updatePartnerCatalog(partnerCatalog{}, cards, time.Now().UTC())
+	if err = s.savePartnerCatalog(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	writeIdentity := func(payload string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPut, "/api/admin/businesses/catalog-identity", strings.NewReader(payload))
+		w := httptest.NewRecorder()
+		s.updateBusinessCatalogIdentity(w, r)
+		return w
+	}
+	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"upstream/second"}`); w.Code != 409 {
+		t.Fatalf("expected native ID collision, got %d %s", w.Code, w.Body)
+	}
+	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"torve/model","public_name":"Public Model"}`); w.Code != 200 {
+		t.Fatalf("alias update: %d %s", w.Code, w.Body)
+	}
+	if w := writeIdentity(`{"upstream_id":"upstream/second","public_id":"torve/model"}`); w.Code != 409 {
+		t.Fatalf("expected alias collision, got %d %s", w.Code, w.Body)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/business/catalog-test/v1/catalog/models", nil)
+	r.Header.Set("Authorization", "Bearer catalog-test-token")
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"torve/model"`) || !strings.Contains(w.Body.String(), `"provider_name":"test"`) {
+		t.Fatalf("published snapshot: %d %s", w.Code, w.Body)
+	}
+	current, err := s.loadPartnerCatalog(ctx)
+	if err != nil || current.Revision == initial.Revision {
+		t.Fatalf("expected a persisted new revision: %v", err)
+	}
+	r = httptest.NewRequest(http.MethodGet, "/api/admin/businesses/catalog-models?revision="+initial.Revision, nil)
+	w = httptest.NewRecorder()
+	s.adminBusinessCatalogModels(w, r)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "torve/model") || !strings.Contains(w.Body.String(), "provider_name") {
+		t.Fatalf("archive was not preserved: %d %s", w.Code, w.Body)
+	}
+	r = httptest.NewRequest(http.MethodGet, "/api/admin/businesses/catalog-test/audit", nil)
+	r.SetPathValue("id", "catalog-test")
+	w = httptest.NewRecorder()
+	s.businessAuditList(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "business.catalog.snapshot_served") ||
+		!strings.Contains(w.Body.String(), current.Revision) || !strings.Contains(w.Body.String(), "business.catalog.identity_updated") {
+		t.Fatalf("catalog audit was not recorded: %d %s", w.Code, w.Body)
+	}
+	input := map[string]any{"model": "torve/model", "models": []any{"upstream/second", "torve/model"}}
+	changed, err := s.rewriteBusinessRequestModels(ctx, input, false)
+	if err != nil || !changed || input["model"] != "upstream/model" || input["models"].([]any)[1] != "upstream/model" {
+		t.Fatalf("alias request did not resolve: %v %v", input, err)
+	}
+	rules, err := s.effectiveBusinessCatalogIdentities(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, model := businessPublicCatalogItem(cards[0].Metadata, rules)
+	if id != "torve/model" || !strings.Contains(string(model), "Public Model") {
+		t.Fatalf("user catalog did not publish the alias: %s", model)
+	}
+	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"","public_name":""}`); w.Code != 200 {
+		t.Fatalf("reset failed: %d %s", w.Code, w.Body)
+	}
+	current, err = s.loadPartnerCatalog(ctx)
+	if err != nil || current.Revision != initial.Revision {
+		t.Fatalf("reset did not restore original snapshot: %v", err)
+	}
+}
+
 func TestIntegrationAdminCatalogWebhookSavesOnlyAfterVerifiedDelivery(t *testing.T) {
 	s := repairIntegrationServer(t)
 	ctx := context.Background()
@@ -174,6 +254,12 @@ func TestIntegrationAdminCatalogWebhookSavesOnlyAfterVerifiedDelivery(t *testing
 		if r.URL.Path != "/wrong-ack" {
 			body = encodeBusinessJSON(map[string]any{"ok": true, "eventId": "verify-hook:" + catalog.Revision})
 		}
+		if r.URL.Path == "/sync-failed" {
+			body = encodeBusinessJSON(map[string]any{
+				"ok": true, "eventId": "verify-hook:" + catalog.Revision,
+				"syncResult": map[string]string{"error": "catalog unavailable"},
+			})
+		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	})}
 	call := func(method, path, signingSecret string, want int) string {
@@ -189,6 +275,7 @@ func TestIntegrationAdminCatalogWebhookSavesOnlyAfterVerifiedDelivery(t *testing
 	}
 	call("PUT", "/reject", secret, 422)
 	call("PUT", "/wrong-ack", secret, 422)
+	call("PUT", "/sync-failed", secret, 422)
 	if status := call("GET", "", "", 200); !strings.Contains(status, `"enabled":false`) {
 		t.Fatal("failed verification created a webhook")
 	}
@@ -200,7 +287,7 @@ func TestIntegrationAdminCatalogWebhookSavesOnlyAfterVerifiedDelivery(t *testing
 	}
 	call("PUT", "/new", "", 200)
 	s.deliverCatalogWebhooks(ctx)
-	if deliveries != 5 {
+	if deliveries != 6 {
 		t.Fatalf("unexpected delivery count %d", deliveries)
 	}
 }

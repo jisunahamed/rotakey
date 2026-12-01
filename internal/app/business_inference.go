@@ -47,10 +47,10 @@ func findBusinessInferenceRoute(method, path string) (businessInferenceRoute, bo
 	}
 	if method == "GET" && strings.HasPrefix(path, "/v1/models/") {
 		parts := strings.Split(strings.TrimPrefix(path, "/v1/models/"), "/")
-		if len(parts) == 3 && parts[2] == "capabilities" {
+		if len(parts) >= 2 && len(parts) <= 3 && parts[len(parts)-1] == "capabilities" {
 			return businessInferenceRoute{method, path, "capabilities"}, true
 		}
-		if len(parts) == 2 {
+		if len(parts) <= 2 {
 			return businessInferenceRoute{method, path, "capabilities"}, true
 		}
 	}
@@ -183,6 +183,20 @@ func (s *Server) dispatchBusinessInference(w http.ResponseWriter, r *http.Reques
 			if strings.HasPrefix(media, "multipart/form-data") && path == "/v1/audio/transcriptions" {
 				if data, err := audioPayload(raw, media); err == nil {
 					model, _ = data["model"].(string)
+					aliases, err := s.resolveBusinessCatalogIDs(r.Context(), []string{model})
+					if err != nil {
+						businessDBError(w)
+						return
+					}
+					if upstream := aliases[model]; upstream != "" {
+						raw, media, err = encodeAudioRequest(dispatchRequest{Raw: raw, ContentType: media}, upstream)
+						if err != nil {
+							businessError(w, r, 400, "invalid_request", "Invalid multipart audio upload.")
+							return
+						}
+						r.Header.Set("Content-Type", media)
+						body = bytes.NewReader(raw)
+					}
 					if log != nil {
 						log.Route.Model.PublicAlias = model
 					}
@@ -201,6 +215,14 @@ func (s *Server) dispatchBusinessInference(w http.ResponseWriter, r *http.Reques
 				if !s.businessReferencesOwned(r.Context(), b.ID, key, data) {
 					businessError(w, r, 404, "resource_not_found", "A referenced resource is unavailable for this user and key.")
 					return
+				}
+				rewritten, err := s.rewriteBusinessRequestModels(r.Context(), data, path == "/v1/batches")
+				if err != nil {
+					businessDBError(w)
+					return
+				}
+				if rewritten {
+					body = bytes.NewReader(encodeBusinessJSON(data))
 				}
 			}
 		}
@@ -422,32 +444,51 @@ func (s *Server) businessCatalog(w http.ResponseWriter, r *http.Request, key bus
 	}
 	defer response.Body.Close()
 	copyOpenRouterHeaders(w.Header(), response.Header)
-	if !single || response.StatusCode != 200 {
+	if response.StatusCode != 200 {
 		w.WriteHeader(response.StatusCode)
 		_ = relaySuccessfulStream(w, response.Body, nil)
 		return
 	}
+	identities, e := s.effectiveBusinessCatalogIdentities(ctx)
+	if e != nil {
+		businessDBError(w)
+		return
+	}
+	if !single && len(identities) == 0 {
+		w.WriteHeader(response.StatusCode)
+		_ = relaySuccessfulStream(w, response.Body, nil)
+		return
+	}
+	w.Header().Del("ETag")
+	w.Header().Del("Last-Modified")
 	raw, truncated, e := boundedBody(response.Body, 16<<20)
 	if e != nil || truncated {
 		businessError(w, r, 502, "catalog_unavailable", "OpenRouter catalog could not be read.")
 		return
 	}
-	var list struct{ Data []json.RawMessage }
-	if json.Unmarshal(raw, &list) != nil {
+	var envelope map[string]json.RawMessage
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope["data"], &list) != nil {
 		businessError(w, r, 502, "catalog_unavailable", "OpenRouter catalog could not be decoded.")
 		return
 	}
-	for _, item := range list.Data {
-		var entry openRouterModel
-		if json.Unmarshal(item, &entry) != nil || entry.ID != model {
+	for i, item := range list {
+		publicID, published := businessPublicCatalogItem(item, identities)
+		list[i] = published
+		if !single || publicID != model {
 			continue
 		}
 		if strings.HasSuffix(r.PathValue("path"), "/capabilities") {
 			facts, _ := openRouterModelFacts(item)
-			writeJSON(w, 200, map[string]any{"model": model, "data": item, "capability_profile": facts, "source": "openrouter_user_catalog"})
+			writeJSON(w, 200, map[string]any{"model": model, "data": published, "capability_profile": facts, "source": "openrouter_user_catalog"})
 			return
 		}
-		writeBusinessRaw(w, 200, item)
+		writeBusinessRaw(w, 200, published)
+		return
+	}
+	if !single {
+		envelope["data"] = encodeBusinessJSON(list)
+		writeJSON(w, 200, envelope)
 		return
 	}
 	businessNotFound(w)

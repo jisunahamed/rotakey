@@ -35,7 +35,9 @@ func (s *Server) loadBusiness(ctx context.Context, id string) (businessProfile, 
 func (s *Server) registerBusiness(mux *http.ServeMux) {
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireAdmin(h)) }
 	admin("GET /api/admin/businesses", s.listBusinesses)
-	admin("GET /api/admin/businesses/catalog-status", func(w http.ResponseWriter, r *http.Request) { s.servePartnerCatalog(w, r, true) })
+	admin("GET /api/admin/businesses/catalog-status", func(w http.ResponseWriter, r *http.Request) { s.servePartnerCatalog(w, r, true, "") })
+	admin("GET /api/admin/businesses/catalog-models", s.adminBusinessCatalogModels)
+	admin("PUT /api/admin/businesses/catalog-identity", s.updateBusinessCatalogIdentity)
 	admin("POST /api/admin/businesses", s.createBusiness)
 	admin("PATCH /api/admin/businesses/{id}", s.updateBusiness)
 	admin("POST /api/admin/businesses/{id}/verify", s.verifyBusiness)
@@ -251,15 +253,25 @@ func businessNotFound(w http.ResponseWriter) {
 }
 
 func (s *Server) logBusiness(ctx context.Context, id, action, subject string, status int) {
+	s.logBusinessDetails(ctx, id, action, subject, status, nil)
+}
+
+func (s *Server) logBusinessCatalog(ctx context.Context, id, action string, catalog partnerCatalog, status int) {
+	s.logBusinessDetails(ctx, id, action, catalog.Revision, status, encodeBusinessJSON(map[string]any{
+		"revision": catalog.Revision, "model_count": catalog.ModelCount, "event_id": id + ":" + catalog.Revision,
+	}))
+}
+
+func (s *Server) logBusinessDetails(ctx context.Context, id, action, subject string, status int, details json.RawMessage) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	if _, e := s.db.Exec(ctx, `INSERT INTO business_audit(business_id,action,subject,status) VALUES($1,$2,$3,$4)`, id, action, subject, status); e != nil {
+	if _, e := s.db.Exec(ctx, `INSERT INTO business_audit(business_id,action,subject,status,details) VALUES($1,$2,$3,$4,$5)`, id, action, subject, status, details); e != nil {
 		s.logger.Warn("business audit write failed", "business_id", id, "action", action)
 	}
 }
 
 func (s *Server) businessAuditList(w http.ResponseWriter, r *http.Request) {
-	rows, e := s.db.Query(r.Context(), `SELECT action,subject,status,created_at FROM business_audit WHERE business_id=$1 AND id<COALESCE(NULLIF($2,0),9223372036854775807) ORDER BY id DESC LIMIT 100`, r.PathValue("id"), 0)
+	rows, e := s.db.Query(r.Context(), `SELECT id,action,subject,status,created_at,details FROM business_audit WHERE business_id=$1 ORDER BY id DESC LIMIT 100`, r.PathValue("id"))
 	if e != nil {
 		businessDBError(w)
 		return
@@ -270,11 +282,13 @@ func (s *Server) businessAuditList(w http.ResponseWriter, r *http.Request) {
 		var action, subject string
 		var status int
 		var at time.Time
-		if rows.Scan(&action, &subject, &status, &at) != nil {
+		var id int64
+		var details json.RawMessage
+		if rows.Scan(&id, &action, &subject, &status, &at, &details) != nil {
 			businessDBError(w)
 			return
 		}
-		items = append(items, map[string]any{"action": action, "subject": subject, "status": status, "created_at": at})
+		items = append(items, map[string]any{"id": id, "action": action, "subject": subject, "status": status, "created_at": at, "details": details})
 	}
 	if rows.Err() != nil {
 		businessDBError(w)
@@ -351,7 +365,7 @@ func (s *Server) handleBusiness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && (p == "v1/catalog/models" || p == "v1/catalog/status") {
-		s.servePartnerCatalog(w, r, p == "v1/catalog/status")
+		s.servePartnerCatalog(w, r, p == "v1/catalog/status", b.ID)
 		return
 	}
 	if businessManagementPath(p) || p == "v1/catalog/webhook" || p == "v1/byok" {

@@ -2,6 +2,8 @@
 
 Torve can show model cards before a customer signs up or gets an OpenRouter key. Call the catalog from the Torve backend with the Business API token and publish the returned card data through Torve's own site.
 
+See [Torve integration for detailed model catalogs](TORVE-CATALOG-DETAILS.md) for provider endpoint details, public model IDs, durable snapshots, and delivery history.
+
 ## Connection
 
 In Rotakey → Business → Torve AI → Connection, copy the **Catalog URL**. It looks like:

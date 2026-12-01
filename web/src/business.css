@@ -32,7 +32,7 @@
 .biz-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 18px; }
 .biz-form label, .biz-secret label { display: grid; gap: 7px; min-width: 0; }
 .biz-form label > span, .biz-secret label > span, .biz-endpoint dt { color: var(--text-strong); font-size: 13px; font-weight: 600; }
-.biz-form input:not([type="checkbox"]), .biz-secret input { width: 100%; min-height: 40px; padding: 8px 10px; color: var(--text-strong); background: var(--surface-sunken); border: 1px solid var(--edge); border-radius: var(--radius-fitting); }
+.biz-form input:not([type="checkbox"]), .biz-form select, .biz-secret input { width: 100%; min-height: 40px; padding: 8px 10px; color: var(--text-strong); background: var(--surface-sunken); border: 1px solid var(--edge); border-radius: var(--radius-fitting); }
 .biz-form small { color: var(--text-muted); line-height: 1.45; }
 .biz-form label.biz-checkbox { display: flex; grid-column: 1 / -1; align-items: center; }
 .biz-checkbox input { accent-color: var(--iris); }
@@ -74,4 +74,33 @@
   .biz-form-footer { justify-content: flex-start; }
   .biz-activity li { grid-template-columns: auto minmax(0, 1fr) auto; }
   .biz-activity time { grid-column: 2; grid-row: 2; }
+}
+.biz-model-filters {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.biz-model-form-title {
+  grid-column: 1 / -1;
+}
+
+.biz-revision {
+  overflow-wrap: anywhere;
+}
+
+.biz-model-detail summary {
+  cursor: pointer;
+  padding-block: 0.45rem;
+}
+
+.biz-model-detail pre {
+  max-height: 26rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .biz-model-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
