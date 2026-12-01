@@ -20,6 +20,7 @@ import (
 func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
 	s := repairIntegrationServer(t)
 	ctx := context.Background()
+	t.Cleanup(func() { _ = s.redis.Del(ctx, partnerCatalogKey).Err() })
 	cipher, err := s.vault.Encrypt([]byte("management"))
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +187,10 @@ func TestBusinessHeadersPreserveProtocolAndStripCredentials(t *testing.T) {
 func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 	s := repairIntegrationServer(t)
 	ctx := context.Background()
+	if err := s.redis.Del(ctx, partnerCatalogKey, partnerCatalogKey+":refresh").Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.redis.Del(ctx, partnerCatalogKey, partnerCatalogKey+":refresh").Err() })
 	for i, id := range []string{"a", "b"} {
 		cipher, e := s.vault.Encrypt([]byte("management-" + id))
 		if e != nil {
