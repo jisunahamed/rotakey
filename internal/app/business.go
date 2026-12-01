@@ -258,7 +258,7 @@ func (s *Server) logBusiness(ctx context.Context, id, action, subject string, st
 
 func (s *Server) logBusinessCatalog(ctx context.Context, id, action string, catalog partnerCatalog, status int) {
 	s.logBusinessDetails(ctx, id, action, catalog.Revision, status, encodeBusinessJSON(map[string]any{
-		"revision": catalog.Revision, "model_count": catalog.ModelCount, "event_id": id + ":" + catalog.Revision,
+		"revision": catalog.Revision, "model_count": catalog.ModelCount, "event_id": catalogWebhookEventID(id, catalog),
 	}))
 }
 

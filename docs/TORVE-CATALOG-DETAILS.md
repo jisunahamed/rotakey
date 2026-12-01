@@ -1,5 +1,7 @@
 # Torve integration for detailed model catalogs
 
+For schema 5 rates and the six-hour pricing notification, see [Torve integration for model pricing](TORVE-CATALOG-PRICING.md).
+
 Rotakey publishes the public OpenRouter catalog at `GET /v1/catalog/models` under the existing Business base URL. Send the Business bearer token. Torve can fetch the catalog before provisioning a user. The catalog describes public discovery. Use the user's authenticated `GET /v1/models` to check what their key can access.
 
 ## Save the full snapshot

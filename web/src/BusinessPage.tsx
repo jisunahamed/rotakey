@@ -55,10 +55,11 @@ type CatalogStatus = {
 
 const businessModelsAPI = "/api/admin/businesses/catalog-models";
 const modelFields = [
-  ["pricing", "Published pricing"], ["supported_parameters", "Supported parameters"],
+  ["pricing", "Raw OpenRouter catalog pricing"], ["supported_parameters", "Supported parameters"],
   ["per_request_limits", "Request limits"], ["supported_voices", "Voices"],
   ["endpoints", "OpenRouter API paths"], ["provider_details", "Provider endpoints"],
   ["image_catalog", "Image catalog"], ["speech_catalog", "Speech catalog"],
+  ["specialized_catalogs", "Video, image and other dedicated API records"],
   ["upstream_metadata", "Full OpenRouter record"],
 ] as const;
 type BusinessModel = Partial<Record<typeof modelFields[number][0], unknown>> & {
@@ -75,10 +76,15 @@ type BusinessModel = Partial<Record<typeof modelFields[number][0], unknown>> & {
   tool_calling?: boolean | null;
   vision_input?: boolean | null;
   inference_endpoints?: string[] | null;
+  pricing_details?: {
+    source: string;
+    status: string;
+    rates: { billable: string; unit: string; cost_usd: string; provider?: string; terms?: Record<string, unknown> }[];
+  };
 };
 
 function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: string, label: string) => Promise<void> }) {
-  const [catalog, setCatalog] = useState<CatalogStatus & { data: BusinessModel[] }>();
+  const [catalog, setCatalog] = useState<CatalogStatus & { data: BusinessModel[]; provider_id_overlaps?: string[] }>();
   const [query, setQuery] = useState("");
   const [modality, setModality] = useState("");
   const [page, setPage] = useState(0);
@@ -93,7 +99,7 @@ function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: strin
     setBusy(true);
     setError("");
     try {
-      setCatalog(await api<CatalogStatus & { data: BusinessModel[] }>(businessModelsAPI));
+      setCatalog(await api<CatalogStatus & { data: BusinessModel[]; provider_id_overlaps?: string[] }>(businessModelsAPI));
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -109,6 +115,13 @@ function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: strin
   const pageSize = 25;
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const model = all.find((item) => (item.upstream_id ?? item.id) === selectedModel);
+  const pricing = model?.pricing_details;
+  const pricingSources: Record<string, string> = {
+    image_endpoints: "Image API", video_catalog: "Video API", model_catalog: "model catalog",
+    rerank_catalog: "rerank catalog", embeddings_catalog: "embeddings catalog",
+    decisions_catalog: "decisions catalog", provider_endpoints: "provider endpoints",
+  };
+  const providerOverlap = model && catalog?.provider_id_overlaps?.includes(model.id);
   useEffect(() => {
     if (selectedModel) modelDetails.current?.focus();
   }, [selectedModel]);
@@ -147,7 +160,9 @@ function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: strin
               setPublicName(item.name);
               setSaved(false);
               setError("");
-            }}>{item.name}</Button><code>{item.id}</code></th>
+            }}>{item.name}</Button><code>{item.id}</code>
+              {catalog.provider_id_overlaps?.includes(item.id) && <small>Also used in Providers</small>}
+            </th>
             <td>{item.output_modalities?.join(", ") || "Unknown"}</td><td>{item.context_length?.toLocaleString() ?? "Unknown"}</td>
             <td>{item.provider_details ? "Saved" : "Unavailable"}</td>
           </tr>)}</tbody>
@@ -184,6 +199,7 @@ function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: strin
       }}>
         <div className="biz-model-form-title"><h4>Public identity</h4>
           <p>Changes apply to all Business integrations and their users. Leave fields blank to restore OpenRouter defaults.</p>
+          {providerOverlap && <p>This ID is also used in Providers. Choose a distinct Business ID to make the two URLs easier to distinguish.</p>}
         </div>
         <label><span>Public model ID</span><input value={publicID} placeholder={model.upstream_id ?? model.id} maxLength={255} onChange={(event) => { setPublicID(event.target.value); setSaved(false); }} /></label>
         <label><span>Public display name</span><input value={publicName} placeholder={model.upstream_name ?? model.name} maxLength={256} onChange={(event) => { setPublicName(event.target.value); setSaved(false); }} /></label>
@@ -191,6 +207,20 @@ function BusinessModels({ baseURL, copy }: { baseURL: string; copy: (text: strin
         {saved && <p role="status">Public identity saved.</p>}
         {error && <p className="biz-error" role="alert">{error}</p>}
       </form>
+      <div className="biz-block">
+        <h4>Pricing</h4>
+        {pricing && <p>OpenRouter {pricingSources[pricing.source] ?? pricing.source}</p>}
+        {pricing?.status === "no_positive_rate_published" && <p>The displayed base rates are zero. Check the raw records for additional rates or conditions.</p>}
+        {pricing?.rates.length ? <div className="biz-table" tabIndex={0} aria-label="Published model pricing">
+          <table><thead><tr><th scope="col">Billable item</th><th scope="col">USD</th><th scope="col">Per</th><th scope="col">Provider and terms</th></tr></thead>
+            <tbody>{pricing.rates.map((rate, index) => <tr key={index}>
+              <th scope="row">{rate.billable.replaceAll("_", " ")}</th><td><code>{rate.cost_usd}</code></td>
+              <td>{rate.unit === "unspecified" ? "Unit not published in this source" : rate.unit.replaceAll("_", " ")}</td>
+              <td>{rate.provider || "—"}{rate.terms && <code>{JSON.stringify(rate.terms)}</code>}</td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <p>Pricing unavailable in this snapshot.</p>}
+      </div>
       {modelFields.map(([key, label]) => <details className="biz-model-detail" key={key}>
         <summary>{label}{model[key] == null ? " · unavailable" : ""}</summary>
         {model[key] == null ? <p>OpenRouter did not return this information for the saved snapshot.</p> : <pre>{JSON.stringify(model[key], null, 2)}</pre>}

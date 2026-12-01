@@ -21,34 +21,36 @@ import (
 const (
 	partnerCatalogKey      = "business:public-model-catalog:v1"
 	partnerCatalogInterval = 6 * time.Hour
-	partnerCatalogSchema   = 4
+	partnerCatalogSchema   = 5
 	partnerCatalogRetry    = 15 * time.Minute
 )
 
 type partnerModelCard struct {
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	Description     string          `json:"description"`
-	Context         *int            `json:"context_length"`
-	MaxOutput       *int            `json:"max_output_tokens"`
-	Input           []string        `json:"input_modalities"`
-	Output          []string        `json:"output_modalities"`
-	Tools           *bool           `json:"tool_calling"`
-	Vision          *bool           `json:"vision_input"`
-	Pricing         json.RawMessage `json:"pricing"`
-	Parameters      json.RawMessage `json:"supported_parameters"`
-	Endpoints       json.RawMessage `json:"endpoints"`
-	InferencePaths  []string        `json:"inference_endpoints"`
-	ModelType       string          `json:"model_type,omitempty"`
-	Voices          json.RawMessage `json:"supported_voices"`
-	Limits          json.RawMessage `json:"per_request_limits"`
-	Tasks           []string        `json:"modality_pairs"`
-	Metadata        json.RawMessage `json:"upstream_metadata"`
-	UpstreamID      string          `json:"upstream_id,omitempty"`
-	UpstreamName    string          `json:"upstream_name,omitempty"`
-	ProviderDetails json.RawMessage `json:"provider_details,omitempty"`
-	ImageCatalog    json.RawMessage `json:"image_catalog,omitempty"`
-	SpeechCatalog   json.RawMessage `json:"speech_catalog,omitempty"`
+	ID                  string                     `json:"id"`
+	Name                string                     `json:"name"`
+	Description         string                     `json:"description"`
+	Context             *int                       `json:"context_length"`
+	MaxOutput           *int                       `json:"max_output_tokens"`
+	Input               []string                   `json:"input_modalities"`
+	Output              []string                   `json:"output_modalities"`
+	Tools               *bool                      `json:"tool_calling"`
+	Vision              *bool                      `json:"vision_input"`
+	Pricing             json.RawMessage            `json:"pricing"`
+	Parameters          json.RawMessage            `json:"supported_parameters"`
+	Endpoints           json.RawMessage            `json:"endpoints"`
+	InferencePaths      []string                   `json:"inference_endpoints"`
+	ModelType           string                     `json:"model_type,omitempty"`
+	Voices              json.RawMessage            `json:"supported_voices"`
+	Limits              json.RawMessage            `json:"per_request_limits"`
+	Tasks               []string                   `json:"modality_pairs"`
+	Metadata            json.RawMessage            `json:"upstream_metadata"`
+	UpstreamID          string                     `json:"upstream_id,omitempty"`
+	UpstreamName        string                     `json:"upstream_name,omitempty"`
+	ProviderDetails     json.RawMessage            `json:"provider_details,omitempty"`
+	ImageCatalog        json.RawMessage            `json:"image_catalog,omitempty"`
+	SpeechCatalog       json.RawMessage            `json:"speech_catalog,omitempty"`
+	SpecializedCatalogs map[string]json.RawMessage `json:"specialized_catalogs,omitempty"`
+	PricingDetails      *partnerModelPricing       `json:"pricing_details,omitempty"`
 }
 
 type partnerCatalog struct {
@@ -303,6 +305,9 @@ func (s *Server) refreshPartnerCatalog(ctx context.Context, catalog partnerCatal
 		s.logger.Warn("business model catalog refresh failed", "error", err)
 	} else {
 		keepPartnerCatalogDetails(latest.Data, cards)
+		for i := range cards {
+			cards[i].PricingDetails = buildPartnerModelPricing(cards[i])
+		}
 		identities, identityErr := businessCatalogIdentities(ctx, s.db)
 		if identityErr != nil {
 			return latest, identityErr
@@ -403,6 +408,23 @@ func (s *Server) servePartnerCatalog(w http.ResponseWriter, r *http.Request, sum
 	}
 	if !summary {
 		response["data"] = catalog.Data
+		if businessID == "" {
+			ids := make([]string, 0, len(catalog.Data))
+			for _, card := range catalog.Data {
+				ids = append(ids, card.ID)
+			}
+			rows, err := s.db.Query(r.Context(), `SELECT DISTINCT public_alias FROM model_routes WHERE public_alias=ANY($1::text[]) ORDER BY public_alias`, ids)
+			if err != nil {
+				businessDBError(w)
+				return
+			}
+			overlaps, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				businessDBError(w)
+				return
+			}
+			response["provider_id_overlaps"] = overlaps
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err == nil && !summary && businessID != "" {

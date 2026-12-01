@@ -198,8 +198,12 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 	if err != nil || catalog.Revision == "" || catalog.SchemaVersion != partnerCatalogSchema {
 		return
 	}
+	if catalog.CheckedAt != nil && (catalog.DetailsCheckedAt == nil || catalog.DetailsCheckedAt.Before(*catalog.CheckedAt)) {
+		return
+	}
 	rows, err := s.db.Query(ctx, `SELECT business_id,config_id,destination,secret_cipher FROM business_catalog_webhooks
- WHERE delivered_revision<>$1 AND next_attempt_at<=NOW() ORDER BY next_attempt_at LIMIT 20`, catalog.Revision)
+ WHERE (delivered_revision<>$1 OR delivered_at<$2::timestamptz) AND next_attempt_at<=NOW()
+ ORDER BY next_attempt_at LIMIT 20`, catalog.Revision, catalog.DetailsCheckedAt)
 	if err != nil {
 		return
 	}
@@ -213,7 +217,7 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 	rows.Close()
 	for _, delivery := range pending {
 		claimed, err := s.db.Exec(ctx, `UPDATE business_catalog_webhooks SET next_attempt_at=NOW()+INTERVAL '2 minutes'
- WHERE config_id=$1 AND delivered_revision<>$2 AND next_attempt_at<=NOW()`, delivery.id, catalog.Revision)
+ WHERE config_id=$1 AND (delivered_revision<>$2 OR delivered_at<$3::timestamptz) AND next_attempt_at<=NOW()`, delivery.id, catalog.Revision, catalog.DetailsCheckedAt)
 		if err != nil || claimed.RowsAffected() != 1 {
 			continue
 		}
@@ -238,21 +242,19 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 	if err != nil {
 		return 0, false
 	}
-	eventID := delivery.business + ":" + catalog.Revision
+	eventID := catalogWebhookEventID(delivery.business, catalog)
 	body := encodeBusinessJSON(map[string]any{
 		"type": "catalog.updated", "event_id": eventID,
 		"business_id": delivery.business, "revision": catalog.Revision, "previous_revision": catalog.PreviousRevision,
 		"model_count": catalog.ModelCount, "checked_at": catalog.CheckedAt, "changed_at": catalog.ChangedAt,
-		"catalog_path": "/v1/catalog/models", "changes": catalog.Changes,
+		"details_checked_at": catalog.DetailsCheckedAt,
+		"catalog_path":       "/v1/catalog/models", "changes": catalog.Changes,
 	})
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	signature := hmac.New(sha256.New, secret)
 	_, _ = signature.Write([]byte(timestamp + "."))
 	_, _ = signature.Write(body)
-	timeout := 8 * time.Second
-	if verify {
-		timeout = 15 * time.Second
-	}
+	timeout := 25 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, delivery.destination, bytes.NewReader(body))
@@ -283,4 +285,12 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 		return res.StatusCode, false
 	}
 	return res.StatusCode, !verify || (decoded && ack.OK && ack.EventID == eventID)
+}
+
+func catalogWebhookEventID(businessID string, catalog partnerCatalog) string {
+	id := businessID + ":" + catalog.Revision
+	if catalog.DetailsCheckedAt != nil {
+		id += ":" + strconv.FormatInt(catalog.DetailsCheckedAt.UnixNano(), 10)
+	}
+	return id
 }

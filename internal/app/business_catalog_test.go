@@ -1,10 +1,40 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestPartnerCatalogPricingUsesDedicatedBillingUnits(t *testing.T) {
+	card := partnerModelCard{
+		Pricing: json.RawMessage(`{"prompt":"0","completion":"0","image_output":"0.00000958"}`),
+		SpecializedCatalogs: map[string]json.RawMessage{
+			"image_endpoints": json.RawMessage(`{"id":"seed/image","endpoints":[{"provider_tag":"seed","pricing":[{"billable":"output_image","unit":"image","cost_usd":0.04,"resolution":"4K"}]}]}`),
+		},
+	}
+	p := buildPartnerModelPricing(card)
+	if p.Source != "image_endpoints" || p.Status != "published" || len(p.Rates) != 1 ||
+		p.Rates[0].CostUSD != "0.04" || p.Rates[0].Unit != "image" || !strings.Contains(string(p.Rates[0].Terms), "4K") {
+		t.Fatalf("wrong image pricing: %+v", p)
+	}
+	card.SpecializedCatalogs = map[string]json.RawMessage{
+		"video": json.RawMessage(`{"pricing_skus":{"video_tokens":"0.000007","cents_per_second_output_4k":"7.50"}}`),
+	}
+	p = buildPartnerModelPricing(card)
+	if p.Source != "video_catalog" || len(p.Rates) != 2 || p.Rates[0].CostUSD != "0.0750" ||
+		p.Rates[0].Unit != "second" || p.Rates[1].CostUSD != "0.000007" || p.Rates[1].Unit != "video_token" {
+		t.Fatalf("wrong video pricing: %+v", p)
+	}
+	card.SpecializedCatalogs = nil
+	card.Pricing = json.RawMessage(`{"prompt":"0","completion":"0","request":"0.00275"}`)
+	p = buildPartnerModelPricing(card)
+	if p.Status != "published" || p.Source != "model_catalog" || len(p.Rates) != 3 ||
+		p.Rates[2].CostUSD != "0.00275" || p.Rates[2].Unit != "request" {
+		t.Fatalf("wrong per-request pricing: %+v", p)
+	}
+}
 
 func TestPartnerCatalogTracksChangesAndMissingFacts(t *testing.T) {
 	first := []byte(`{"data":[{"id":"v/vision","context_length":1000000,"architecture":{"input_modalities":["text","image"],"output_modalities":["text","image"]},"default_parameters":{"temperature":0.6},"supported_parameters":["tools"],"pricing":{"prompt":"0.000001"}},{"id":"v/unknown"}]}`)

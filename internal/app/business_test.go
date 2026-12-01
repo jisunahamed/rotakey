@@ -35,6 +35,7 @@ func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
 	}
 	secret := strings.Repeat("c", 32)
 	catalog := updatePartnerCatalog(partnerCatalog{}, []partnerModelCard{{ID: "public/model"}}, time.Now().UTC())
+	catalog.DetailsCheckedAt = catalog.CheckedAt
 	if err := s.redis.Set(ctx, partnerCatalogKey, encodeBusinessJSON(catalog), 0).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +142,22 @@ func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
 	if sends != 2 || !strings.Contains(call(200, "GET", "private", "alice", webhook, ""), catalog.Revision) {
 		t.Fatal("successful webhook was not acknowledged")
 	}
+	// A new data check with the same cards still gets a signed notification.
+	previousCheck := time.Now().UTC().Add(-time.Minute)
+	previousCatalogCheck := previousCheck.Add(-time.Second)
+	catalog.CheckedAt = &previousCatalogCheck
+	catalog.DetailsCheckedAt = &previousCheck
+	if _, err := s.db.Exec(ctx, "UPDATE business_catalog_webhooks SET delivered_at=NOW()-INTERVAL '2 minutes',next_attempt_at=NOW()"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.savePartnerCatalog(ctx, catalog); err != nil {
+		t.Fatal(err)
+	}
+	s.deliverCatalogWebhooks(ctx)
+	s.deliverCatalogWebhooks(ctx)
+	if sends != 3 {
+		t.Fatalf("expected one notification for the new check, got %d total", sends)
+	}
 }
 
 func TestIntegrationBusinessCatalogHistoryAndPublicIdentity(t *testing.T) {
@@ -151,6 +168,14 @@ func TestIntegrationBusinessCatalogHistoryAndPublicIdentity(t *testing.T) {
 		[]byte("catalog-only"), hashAPIKey("catalog-test-token"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`INSERT INTO providers(id,name,slug,base_url) VALUES('catalog-provider','Provider','catalog-provider','https://provider.example/v1')`,
+		`INSERT INTO model_routes(id,provider_id,public_alias,upstream_model,capability_status) VALUES('provider-model','catalog-provider','upstream/model','provider-origin-model','catalog_verified'),('provider-only','catalog-provider','provider/only','provider-origin-only','catalog_verified')`,
+	} {
+		if _, err := s.db.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cards, err := decodePartnerCatalog([]byte(`{"data":[{"id":"upstream/model","name":"Original","pricing":{"prompt":"0.000001"}},{"id":"upstream/second"}]}`))
 	if err != nil {
@@ -170,6 +195,9 @@ func TestIntegrationBusinessCatalogHistoryAndPublicIdentity(t *testing.T) {
 	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"upstream/second"}`); w.Code != 409 {
 		t.Fatalf("expected native ID collision, got %d %s", w.Code, w.Body)
 	}
+	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"provider/only"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "provider_model_id_conflict") {
+		t.Fatalf("expected Provider ID collision, got %d %s", w.Code, w.Body)
+	}
 	if w := writeIdentity(`{"upstream_id":"upstream/model","public_id":"torve/model","public_name":"Public Model"}`); w.Code != 200 {
 		t.Fatalf("alias update: %d %s", w.Code, w.Body)
 	}
@@ -182,6 +210,14 @@ func TestIntegrationBusinessCatalogHistoryAndPublicIdentity(t *testing.T) {
 	s.routes().ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"torve/model"`) || !strings.Contains(w.Body.String(), `"provider_name":"test"`) {
 		t.Fatalf("published snapshot: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "provider/only") {
+		t.Fatalf("provider model leaked into Business catalog: %s", w.Body)
+	}
+	w = httptest.NewRecorder()
+	s.handleModels(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "provider/only") || strings.Contains(w.Body.String(), "torve/model") {
+		t.Fatalf("gateways did not keep separate catalogs: %d %s", w.Code, w.Body)
 	}
 	current, err := s.loadPartnerCatalog(ctx)
 	if err != nil || current.Revision == initial.Revision {
@@ -353,6 +389,14 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 	}
 	var creations, inference atomic.Int32
 	var firstWire atomic.Value
+	for _, sql := range []string{
+		`INSERT INTO providers(id,name,slug,base_url) VALUES('separate-provider','Provider','separate-provider','https://provider.example/v1')`,
+		`INSERT INTO model_routes(id,provider_id,public_alias,upstream_model,capability_status) VALUES('overlapping-model','separate-provider','x/model','provider-target','catalog_verified')`,
+	} {
+		if _, err := s.db.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s.businessClient = &http.Client{Transport: businessTestTransport(func(r *http.Request) (*http.Response, error) {
 		headers := http.Header{"Content-Type": {"application/json"}}
 		var response string
@@ -361,7 +405,7 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 			if r.Header.Get("Authorization") != "" || r.URL.Query().Get("output_modalities") != "all" {
 				t.Error("public catalog sent credentials or omitted modalities")
 			}
-			response = `{"data":[{"id":"x/vision","name":"Vision","architecture":{"input_modalities":["text","image"]},"supported_parameters":["tools"],"context_length":1000000,"pricing":{"prompt":"0.000001"}}]}`
+			response = `{"data":[{"id":"x/model"},{"id":"x/vision","name":"Vision","architecture":{"input_modalities":["text","image"]},"supported_parameters":["tools"],"context_length":1000000,"pricing":{"prompt":"0.000001"}}]}`
 		case "/api/v1/keys":
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer management-") {
 				t.Errorf("wrong management auth")
@@ -380,8 +424,8 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 			response = fmt.Sprintf(`{"key":"upstream-user-%s","data":{"hash":"hash-%s","workspace_id":"%s","limit":10}}`, suffix, suffix, workspace)
 		case "/api/v1/messages", "/api/v1/chat/completions", "/api/v1/responses":
 			n := inference.Add(1)
-			if r.Header.Get("Authorization") != "Bearer upstream-user-1" {
-				t.Error("inference used wrong upstream user")
+			if r.URL.Host != "openrouter.ai" || r.Header.Get("Authorization") != "Bearer upstream-user-1" {
+				t.Error("inference escaped the Business upstream or used the wrong user")
 			}
 			raw, _ := io.ReadAll(r.Body)
 			firstWire.Store(string(raw))

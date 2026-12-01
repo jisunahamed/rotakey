@@ -112,6 +112,17 @@ func (s *Server) updateBusinessCatalogIdentity(w http.ResponseWriter, r *http.Re
 		writeError(w, 409, "model_id_conflict", "This ID belongs to another OpenRouter model.")
 		return
 	}
+	if input.ID != "" {
+		var providerAlias bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM model_routes WHERE public_alias=$1)`, input.ID).Scan(&providerAlias); err != nil {
+			businessDBError(w)
+			return
+		}
+		if providerAlias {
+			writeError(w, 409, "provider_model_id_conflict", "Providers already use this public ID. Choose a separate Business ID.")
+			return
+		}
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		businessDBError(w)
