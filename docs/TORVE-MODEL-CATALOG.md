@@ -66,3 +66,5 @@ async function syncModelCards(savedRevision: string | undefined) {
 - `last_refresh_failed` or `stale` means the last good snapshot is being served. Keep showing existing cards and report freshness separately. A `503` means no usable snapshot could be read. Keep Torve's existing copy and retry later. A `401` means to check the business token and business URL.
 
 The Torve customer never needs the Business API token to browse the model cards. Create the user's inference key only when Torve's eligibility flow calls for it.
+
+For delivery without a shared schedule, Torve can register a signed callback at `PUT /v1/catalog/webhook`. On `catalog.updated`, fetch the latest snapshot. The setup and signature format are in [Rotakey Business](ROTAKEY-BUSINESS.md#catalog-webhook).

@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,7 +14,132 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
+	s := repairIntegrationServer(t)
+	ctx := context.Background()
+	cipher, err := s.vault.Encrypt([]byte("management"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"private", "another"} {
+		workspace := fmt.Sprintf("10000000-0000-4000-8000-00000000002%d", i)
+		if _, err := s.db.Exec(ctx, `INSERT INTO businesses(id,name,workspace_id,management_cipher,token_hash)
+ VALUES($1,$1,$2,$3,$4)`, id, workspace, cipher, hashAPIKey("token-"+id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := strings.Repeat("c", 32)
+	catalog := updatePartnerCatalog(partnerCatalog{}, []partnerModelCard{{ID: "public/model"}}, time.Now().UTC())
+	if err := s.redis.Set(ctx, partnerCatalogKey, encodeBusinessJSON(catalog), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	var sends, calls int
+	s.businessClient = &http.Client{Transport: businessTestTransport(func(r *http.Request) (*http.Response, error) {
+		contentType := "application/json"
+		status := 200
+		var body string
+		switch r.URL.String() {
+		case "https://provider.example/v1/models":
+			if r.Header.Get("Authorization") != "Bearer private-secret" {
+				t.Error("discovery used incorrect authorization")
+			}
+			body = `{"data":[{"id":"private-model","context_length":32000}]}`
+		case "https://provider.example/v1/responses", "https://provider.example/v1/messages", "https://provider.example/v1/chat/completions":
+			calls++
+			if r.Header.Get("Authorization") != "Bearer private-secret" || r.Header.Get("X-Rotakey-User-Id") != "" {
+				t.Error("wrong upstream credential or leaked user ID")
+			}
+			contentType = "text/event-stream"
+			body = "data: {\"id\":\"byok-gen\",\"usage\":{\"input_tokens\":10},\"output\":\"private answer\"}\n\n"
+		case "https://torve.example/events":
+			sends++
+			if sends == 1 {
+				status = 503
+			}
+			payload, _ := io.ReadAll(r.Body)
+			mac := hmac.New(sha256.New, []byte(secret))
+			_, _ = mac.Write([]byte(r.Header.Get("X-Rotakey-Timestamp") + "."))
+			_, _ = mac.Write(payload)
+			if r.Header.Get("X-Rotakey-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) ||
+				!strings.Contains(string(payload), catalog.Revision) || strings.Contains(string(payload), "private-model") {
+				t.Errorf("incorrect webhook message %s", payload)
+			}
+		default:
+			t.Errorf("unexpected request to %s", r.URL)
+			status = 404
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	mux := s.routes()
+	call := func(expect int, method, business, user, path, body string) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/business/"+business+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer token-"+business)
+		r.Header.Set("X-Rotakey-User-Id", user)
+		r.Header.Set(businessSourceHeader, "byok")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != expect {
+			t.Fatalf("%s %s: expected %d, got %d %s", method, path, expect, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "private-secret") {
+			t.Fatal("private credential returned to caller")
+		}
+		return w.Body.String()
+	}
+	const settings = "/v1/byok"
+	if result := call(200, "PUT", "private", "alice", settings, `{"api_key":"private-secret","base_url":"https://provider.example/v1"}`); !strings.Contains(result, "private-model") {
+		t.Fatal("registration omitted discovered models")
+	}
+	var stored []byte
+	if err := s.db.QueryRow(ctx, "SELECT secret_cipher FROM business_byok WHERE external_id='alice'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	decrypted, err := s.vault.Decrypt(stored)
+	if err != nil || string(decrypted) != "private-secret" || string(stored) == "private-secret" {
+		t.Fatal("credential not encrypted correctly")
+	}
+	call(200, "GET", "private", "alice", "/v1/models", "")
+	if result := call(200, "GET", "private", "alice", "/v1/users", ""); !strings.Contains(result, `"active_user_count":1`) || !strings.Contains(result, `"byok_configured":true`) {
+		t.Fatalf("private connection not visible in Business users: %s", result)
+	}
+	call(404, "GET", "private", "bob", "/v1/models", "")
+	call(404, "GET", "another", "alice", settings, "")
+	call(404, "POST", "private", "alice", "/v1/responses", `{"model":"public/model"}`)
+	for _, path := range []string{"/v1/messages", "/v1/responses", "/v1/chat/completions"} {
+		if result := call(200, "POST", "private", "alice", path, `{"model":"private-model","stream":true}`); !strings.Contains(result, "private answer") {
+			t.Fatal("private provider's stream missing")
+		}
+	}
+	call(204, "DELETE", "private", "alice", settings, "")
+	call(204, "DELETE", "private", "alice", settings, "")
+	if result := call(200, "GET", "private", "alice", "/v1/users/alice", ""); !strings.Contains(result, `"byok_configured":false`) {
+		t.Fatalf("deleted credential still visible in Business users: %s", result)
+	}
+	call(404, "POST", "private", "alice", "/v1/responses", `{"model":"private-model"}`)
+	if calls != 3 {
+		t.Fatalf("unexpected upstream inference count %d", calls)
+	}
+	const webhook = "/v1/catalog/webhook"
+	call(200, "PUT", "private", "alice", webhook, fmt.Sprintf(`{"url":"https://torve.example/events","secret":%q}`, secret))
+	s.deliverCatalogWebhooks(ctx)
+	s.deliverCatalogWebhooks(ctx)
+	if sends != 1 {
+		t.Fatal("failed webhook ignored retry schedule")
+	}
+	if _, err := s.db.Exec(ctx, "UPDATE business_catalog_webhooks SET next_attempt_at=NOW()"); err != nil {
+		t.Fatal(err)
+	}
+	s.deliverCatalogWebhooks(ctx)
+	s.deliverCatalogWebhooks(ctx)
+	if sends != 2 || !strings.Contains(call(200, "GET", "private", "alice", webhook, ""), catalog.Revision) {
+		t.Fatal("successful webhook was not acknowledged")
+	}
+}
 
 type businessTestTransport func(*http.Request) (*http.Response, error)
 

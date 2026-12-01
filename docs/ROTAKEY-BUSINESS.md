@@ -57,6 +57,35 @@ Rotakey প্রায় প্রতি ৬ ঘণ্টায় OpenRouter 
 
 Business model call মূল **Requests** পেজে `Business · Torve` নামে দেখা যায়। Global body capture চালু থাকলে request ও response body encrypted অবস্থায় সেভ হয়। Key provisioning ও Business management এই body capture-এর বাইরে।
 
+### Catalog webhook
+
+Torve-তে public HTTPS callback বানান। Business token দিয়ে একবার `PUT /v1/catalog/webhook` করুন। Body-তে callback-এর `url` ও কমপক্ষে ৩২ byte-এর shared `secret` দিন।
+
+```bash
+curl --fail-with-body -X PUT "$ROTAKEY_BUSINESS_URL/v1/catalog/webhook" \
+  -H "Authorization: Bearer $ROTAKEY_BUSINESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"url":"https://torve.example/api/rotakey/catalog","secret":"<a-random-secret-at-least-32-bytes>"}'
+```
+
+Rotakey প্রথমবার বর্তমান revision এবং তারপর catalog বদলালে `catalog.updated` পাঠায়। Torve raw body পরিবর্তনের আগে `X-Rotakey-Timestamp` এবং `X-Rotakey-Signature` যাচাই করবে। Signature হলো `sha256=` + hex HMAC-SHA256, যেখানে signed bytes হলো timestamp, একটি dot এবং ঠিক যে raw body পেয়েছে। Timestamp-এর জন্য পাঁচ মিনিটের acceptance window এবং signature-এর জন্য constant-time comparison ব্যবহার করুন। Business ID যাচাই করে event ID দিয়ে duplicate delivery সামলান। Event পেলে Torve `GET /v1/catalog/models` থেকে সর্বশেষ snapshot নিয়ে আগের cards replace করবে। Durable job enqueue বা sync সফল হলে 2xx ফেরত দিন। ব্যর্থ delivery-তে Rotakey প্রায় পাঁচ মিনিট পর retry করে। Receiver বন্ধ থাকলে সর্বশেষ revision-এ পৌঁছানোই যথেষ্ট। দুই সার্ভারের schedule মেলাতে হবে না।
+
+`GET /v1/catalog/webhook` সর্বশেষ delivery status দেখায়। `DELETE /v1/catalog/webhook` webhook বন্ধ করে। Torve চাইলে `/v1/catalog/status` দিয়ে নিজের snapshot-এর revision মিলিয়ে নিতে পারে।
+
+### Bring your own key (BYOK)
+
+Torve backend authenticated Torve account থেকে স্থায়ী user ID নেবে। প্রতিটি কলের `X-Rotakey-User-Id` সেখান থেকে সেট করুন। Browser-এ Business token পাঠাবেন না।
+
+| Method ও path | কাজ |
+| --- | --- |
+| `PUT /v1/byok` | `{"base_url":"https://provider.example/v1","api_key":"..." }` পাঠান। Rotakey Bearer auth দিয়ে provider-এর `/models` পড়ে একই response-এ private `data` ফেরত দেয়। একই endpoint দিয়ে key replace করা যায়। |
+| `GET /v1/byok` | ওই user-এর saved base URL ও private model catalog পড়ুন। |
+| `GET /v1/models` | `X-Rotakey-Model-Source: byok` দিলে ওই user-এর private models পাবেন। |
+| `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | একই source header এবং private catalog-এর model ID দিয়ে inference পাঠান। Upstream provider যে endpoint ও features গ্রহণ করে সেগুলো ব্যবহার করুন। Rotakey stream ও reported usage relay করে। |
+| `DELETE /v1/byok` | User key মুছলে Torve backend এখানেও DELETE করবে। Rotakey encrypted key ও private catalog delete করে। বারবার DELETE-এও 204 পাওয়া যায়। |
+
+BYOK-এর জন্য আগে Torve-managed OpenRouter key তৈরি করতে হয় না। প্রতিটি business/user-এর জন্য একটি private provider connection থাকে। Key encrypted থাকে। Private models global catalog বা catalog webhook-এ যায় না। একই ID দুই catalog-এ থাকলে source header ঠিক করে কোনটি ব্যবহার হবে। BYOK call ব্যর্থ হলে OpenRouter key দিয়ে স্বয়ংক্রিয় replay হয় না। Upstream ইতিমধ্যে যে call পেয়েছে সে call deletion দিয়ে ফেরত নেওয়া যায় না। Base URL public HTTPS হতে হবে, এবং provider-কে OpenAI-style `GET /models` এবং চাওয়া inference endpoints দিতে হবে।
+
 ## ৩. Eligible user-এর জন্য key তৈরি করুন
 
 Torve নিজের database-এ স্থায়ী opaque user ID রাখবে। প্রতিটি create operation-এ একটি positive USD limit এবং stable idempotency key পাঠাবে।

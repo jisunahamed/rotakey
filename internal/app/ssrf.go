@@ -38,7 +38,10 @@ func validateProviderURL(raw string, allowPrivate bool) (*url.URL, error) {
 }
 
 func blockedIP(ip net.IP) bool {
-	return ip.IsLoopback() ||
+	v4 := ip.To4()
+	shared := v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64
+	reserved := v4 != nil && (v4[0] == 0 || v4[0] >= 240)
+	return shared || reserved || !ip.IsGlobalUnicast() ||
 		ip.IsPrivate() ||
 		ip.IsLinkLocalMulticast() ||
 		ip.IsLinkLocalUnicast() ||

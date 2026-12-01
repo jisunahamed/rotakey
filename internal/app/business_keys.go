@@ -44,6 +44,9 @@ func businessManagementPath(p string) bool {
 func (s *Server) handleBusinessManagement(w http.ResponseWriter, r *http.Request, b businessProfile, p string) {
 	parts := strings.Split(p, "/")
 	switch {
+	case p == "v1/byok":
+		s.businessBYOKConfig(w, r, b)
+		return
 	case p == "v1/keys" && r.Method == "POST":
 		s.provisionBusinessKey(w, r, b, "")
 		return
@@ -71,8 +74,9 @@ func (s *Server) handleBusinessManagement(w http.ResponseWriter, r *http.Request
 	case p == "v1/management/manifest" && r.Method == "GET":
 		writeJSON(w, 200, map[string]any{
 			"workspace_id": b.Workspace, "workspace_writes": b.Writes, "workspace_operations": businessWorkspaceRoutes,
-			"key_operations":     []string{"POST /v1/keys", "GET /v1/keys", "GET /v1/keys/{hash}", "PATCH /v1/keys/{hash}", "DELETE /v1/keys/{hash}"},
-			"rotakey_operations": []string{"GET /v1/users", "GET /v1/users/{external_user_id}", "POST /v1/users/{external_user_id}/rotate-key", "GET /v1/usage", "GET /v1/requests/{request_id}/usage"},
+			"key_operations": []string{"POST /v1/keys", "GET /v1/keys", "GET /v1/keys/{hash}", "PATCH /v1/keys/{hash}", "DELETE /v1/keys/{hash}"},
+			"rotakey_operations": []string{"GET /v1/users", "GET /v1/users/{external_user_id}", "POST /v1/users/{external_user_id}/rotate-key", "GET /v1/usage", "GET /v1/requests/{request_id}/usage",
+				"PUT /v1/byok", "GET /v1/byok", "DELETE /v1/byok", "PUT /v1/catalog/webhook", "GET /v1/catalog/webhook", "DELETE /v1/catalog/webhook"},
 		})
 		return
 	}
@@ -415,9 +419,13 @@ func (s *Server) manageBusinessKey(w http.ResponseWriter, r *http.Request, b bus
 	writeBusinessRaw(w, status, body)
 }
 
+const businessUserIsActive = `(EXISTS(SELECT 1 FROM business_keys k WHERE k.user_id=u.id AND k.business_id=u.business_id
+ AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>NOW())) OR
+ EXISTS(SELECT 1 FROM business_byok k WHERE k.business_id=u.business_id AND k.external_id=u.external_id))`
+
 const businessUsersQuery = `SELECT u.id,u.external_id,u.created_at,k.hash,
  CASE WHEN k.status='active' AND k.expires_at<=NOW() THEN 'expired' ELSE COALESCE(k.status,p.state) END,
- k.spend_limit::text,k.expires_at
+ k.spend_limit::text,k.expires_at,EXISTS(SELECT 1 FROM business_byok k WHERE k.business_id=u.business_id AND k.external_id=u.external_id)
  FROM business_users u LEFT JOIN LATERAL (SELECT hash,status,spend_limit,expires_at FROM business_keys
  WHERE user_id=u.id AND business_id=u.business_id ORDER BY created_at DESC,hash LIMIT 1) k ON TRUE
  LEFT JOIN LATERAL (SELECT state FROM business_provisions WHERE user_id=u.id AND business_id=u.business_id ORDER BY updated_at DESC LIMIT 1) p ON TRUE
@@ -428,8 +436,9 @@ func scanBusinessUser(row interface{ Scan(...any) error }) (map[string]any, erro
 	var hash, state, limit *string
 	var created time.Time
 	var expires *time.Time
-	e := row.Scan(&id, &external, &created, &hash, &state, &limit, &expires)
-	return map[string]any{"user_id": id, "external_user_id": external, "created_at": created, "key_hash": hash, "status": state, "limit": limit, "expires_at": expires}, e
+	var byok bool
+	e := row.Scan(&id, &external, &created, &hash, &state, &limit, &expires, &byok)
+	return map[string]any{"user_id": id, "external_user_id": external, "created_at": created, "key_hash": hash, "status": state, "limit": limit, "expires_at": expires, "byok_configured": byok}, e
 }
 func (s *Server) getBusinessUser(w http.ResponseWriter, r *http.Request, business, external string) {
 	item, e := scanBusinessUser(s.db.QueryRow(r.Context(), businessUsersQuery+" AND u.external_id=$2", business, external))
@@ -461,7 +470,7 @@ func (s *Server) listBusinessUsers(w http.ResponseWriter, r *http.Request, busin
 		return
 	}
 	var count, active int
-	e = s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM business_users WHERE business_id=$1),(SELECT count(*) FROM business_keys WHERE business_id=$1 AND status='active' AND (expires_at IS NULL OR expires_at>NOW()))`, business).Scan(&count, &active)
+	e = s.db.QueryRow(r.Context(), `SELECT count(*),count(*) FILTER (WHERE `+businessUserIsActive+`) FROM business_users u WHERE u.business_id=$1`, business).Scan(&count, &active)
 	if e != nil {
 		businessDBError(w)
 		return

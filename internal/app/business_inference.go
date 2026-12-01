@@ -64,7 +64,16 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		businessNotFound(w)
 		return
 	}
+	source := r.Header.Get(businessSourceHeader)
+	if source != "" && source != "openrouter" && source != "byok" {
+		businessError(w, r, 400, "invalid_model_source", "Use openrouter or byok as the model source.")
+		return
+	}
 	if route.Mode != "inference" && route.Mode != "metadata" {
+		if source == "byok" {
+			s.dispatchBusinessBYOK(w, r, b, route, path, nil)
+			return
+		}
 		s.dispatchBusinessInference(w, r, b, route, path, nil)
 		return
 	}
@@ -81,13 +90,21 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 			PublicProtocol: protocol, UpstreamProtocol: protocol,
 			Route: routeRuntime{Provider: Provider{Name: "Business · " + b.Name, BaseURL: "https://openrouter.ai/api/v1"}},
 		}
+		if source == "byok" {
+			log.Route.Provider.Name += " · BYOK"
+			log.Route.Provider.BaseURL = ""
+		}
 		state := &responseStateWriter{ResponseWriter: w}
 		s.beginActiveRequest(id, log.Endpoint, log.Started)
 		s.updateActiveRequest(id, func(active *RequestLog) {
 			active.ProviderName, active.PublicProtocol, active.UpstreamProtocol = log.Route.Provider.Name, protocol, protocol
 		})
 		defer s.activeRequests.Delete(id)
-		s.dispatchBusinessInference(state, r, b, route, path, &log)
+		if source == "byok" {
+			s.dispatchBusinessBYOK(state, r, b, route, path, &log)
+		} else {
+			s.dispatchBusinessInference(state, r, b, route, path, &log)
+		}
 		log.StatusCode = state.status
 		if r.Context().Err() != nil && !state.wroteHeader {
 			log.StatusCode, log.ErrorCode = 499, "cancelled"
@@ -208,7 +225,7 @@ func (s *Server) dispatchBusinessInference(w http.ResponseWriter, r *http.Reques
 			active.ModelAlias, active.CredentialLabel = model, key.ExternalID
 			active.QueuedAt, active.WaitReason = &queuedAt, "business_admission"
 		})
-		admission, release, e := s.enterBusinessAdmission(ctx, b, key)
+		admission, release, e := s.enterBusinessAdmission(ctx, b, key, false)
 		if e != nil {
 			if ctx.Err() == nil {
 				businessError(w, r, 503, "admission_unavailable", "Business inference admission is unavailable.")
@@ -267,6 +284,22 @@ func businessLimit(value, fallback int64) int64 {
 	return fallback
 }
 
+func recordBusinessResponse(log *logInput, r *http.Request, response *http.Response, observer *openRouterObserver, err error) {
+	if log == nil {
+		return
+	}
+	log.InputTokens, log.OutputTokens = reportedUsageTokens(observer.usage)
+	log.UpstreamRequestID = observer.generation
+	switch {
+	case err != nil && r.Context().Err() != nil:
+		log.ErrorCode = "cancelled"
+	case err != nil:
+		log.ErrorCode = "response_interrupted"
+	case response.StatusCode >= 400 || observer.streamError:
+		log.ErrorCode = "upstream_error"
+	}
+}
+
 func forwardBusinessInferenceHeaders(dst, src http.Header) {
 	forwardOpenRouterHeaders(dst, src)
 	for _, h := range []string{"Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since", "X-OpenRouter-Title"} {
@@ -276,7 +309,7 @@ func forwardBusinessInferenceHeaders(dst, src http.Header) {
 	}
 }
 
-func (s *Server) enterBusinessAdmission(ctx context.Context, b businessProfile, key businessUserKey) (context.Context, func(), error) {
+func (s *Server) enterBusinessAdmission(ctx context.Context, b businessProfile, key businessUserKey, byok bool) (context.Context, func(), error) {
 	token, e := newID("bizq")
 	if e != nil {
 		return ctx, nil, e
@@ -292,8 +325,16 @@ func (s *Server) enterBusinessAdmission(ctx context.Context, b businessProfile, 
 			return ctx, nil, ctx.Err()
 		}
 		var active bool
-		if e = s.db.QueryRow(ctx, `SELECT b.max_running,b.token_hash=$3 AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>NOW())
-   FROM businesses b JOIN business_keys k ON k.business_id=b.id WHERE b.id=$1 AND k.hash=$2`, b.ID, key.Hash, b.TokenHash).Scan(&provider.MaxConcurrentRequests, &active); e != nil || !active {
+		if byok {
+			e = s.db.QueryRow(ctx, `SELECT b.max_running,b.token_hash=$3
+ FROM businesses b JOIN business_byok k ON k.business_id=b.id WHERE b.id=$1 AND k.revision=$2 AND k.external_id=$4`,
+				b.ID, key.Hash, b.TokenHash, key.ExternalID).Scan(&provider.MaxConcurrentRequests, &active)
+		} else {
+			e = s.db.QueryRow(ctx, `SELECT b.max_running,b.token_hash=$3 AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>NOW())
+ FROM businesses b JOIN business_keys k ON k.business_id=b.id WHERE b.id=$1 AND k.hash=$2`, b.ID, key.Hash, b.TokenHash).
+				Scan(&provider.MaxConcurrentRequests, &active)
+		}
+		if e != nil || !active {
 			return ctx, nil, errors.New("business or key no longer active")
 		}
 		reservation, _, _, wait, e := s.tryProviderAdmission(ctx, provider, token, nil, 0)
@@ -442,18 +483,7 @@ func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b
 	}
 	e := relaySuccessfulStream(w, source, capture)
 	observer.finish()
-	if log != nil {
-		log.InputTokens, log.OutputTokens = reportedUsageTokens(observer.usage)
-		log.UpstreamRequestID = observer.generation
-		switch {
-		case e != nil && r.Context().Err() != nil:
-			log.ErrorCode = "cancelled"
-		case e != nil:
-			log.ErrorCode = "response_interrupted"
-		case response.StatusCode >= 400 || observer.streamError:
-			log.ErrorCode = "upstream_error"
-		}
-	}
+	recordBusinessResponse(log, r, response, observer, e)
 	if kind != "" && response.StatusCode/100 == 2 {
 		s.saveBusinessResource(r.Context(), b.ID, k, kind, id, observer)
 	}

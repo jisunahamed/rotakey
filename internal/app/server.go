@@ -78,6 +78,7 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 	go server.openRouterLoop(ctx)
 	go server.businessLoop(ctx)
 	go server.partnerCatalogLoop(ctx)
+	go server.partnerCatalogWebhookLoop(ctx)
 	return server, nil
 }
 

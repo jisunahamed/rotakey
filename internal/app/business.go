@@ -57,7 +57,7 @@ func (s *Server) registerBusiness(mux *http.ServeMux) {
 		}
 		s.manageBusinessKey(w, r, b, hash)
 	})
-	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		mux.HandleFunc(method+" /business/{business}/{path...}", s.handleBusiness)
 	}
 }
@@ -65,7 +65,7 @@ func (s *Server) registerBusiness(mux *http.ServeMux) {
 func (s *Server) listBusinesses(w http.ResponseWriter, r *http.Request) {
 	rows, e := s.db.Query(r.Context(), `SELECT b.id,b.name,b.workspace_id::text,b.verified_at,b.token_hash IS NOT NULL,b.workspace_writes,b.max_running,
  (SELECT count(*) FROM business_users u WHERE u.business_id=b.id),
- (SELECT count(*) FROM business_keys k WHERE k.business_id=b.id AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>NOW())),
+ (SELECT count(*) FROM business_users u WHERE u.business_id=b.id AND `+businessUserIsActive+`),
  (SELECT sum(cost_usd)::text FROM business_usage u WHERE u.business_id=b.id)
  FROM businesses b ORDER BY b.created_at DESC`)
 	if e != nil {
@@ -352,7 +352,7 @@ func (s *Server) handleBusiness(w http.ResponseWriter, r *http.Request) {
 		s.servePartnerCatalog(w, r, p == "v1/catalog/status")
 		return
 	}
-	if businessManagementPath(p) {
+	if businessManagementPath(p) || p == "v1/catalog/webhook" || p == "v1/byok" {
 		allowed, e := s.allowBusinessManagement(r.Context(), b.ID)
 		if e != nil {
 			businessDBError(w)
@@ -363,7 +363,11 @@ func (s *Server) handleBusiness(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 429, "rate_limit_exceeded", "Business management rate limit reached.")
 			return
 		}
-		s.handleBusinessManagement(w, r, b, p)
+		if p == "v1/catalog/webhook" {
+			s.businessCatalogWebhook(w, r, b)
+		} else {
+			s.handleBusinessManagement(w, r, b, p)
+		}
 		return
 	}
 	s.handleBusinessInference(w, r, b, p)

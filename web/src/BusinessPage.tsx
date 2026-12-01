@@ -24,6 +24,7 @@ type User = {
   external_user_id: string;
   key_hash: string | null;
   status: string | null;
+  byok_configured?: boolean;
   limit: string | null;
 };
 
@@ -300,7 +301,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
                 <thead><tr><th scope="col">External user ID</th><th scope="col">Status</th><th scope="col">Limit</th><th scope="col">OpenRouter usage</th></tr></thead>
                 <tbody>{users.map((user) => <tr key={user.user_id}>
                   <th scope="row"><strong>{user.external_user_id}</strong><code>{user.user_id}</code></th>
-                  <td><BusinessStatus text={user.status ?? "Pending"} /></td><td>{dollars(user.limit)}</td>
+                  <td><BusinessStatus text={user.status ?? (user.byok_configured ? "BYOK connected" : "No active key")} />{user.status && user.byok_configured && <span> · BYOK connected</span>}</td><td>{dollars(user.limit)}</td>
                   <td>{user.key_hash && user.status !== "revoked" ? <Button variant="quiet" disabled={busy} type="button" onClick={() => void perform(async () => {
                     const result = await api<{ data: { usage?: number; usage_daily?: number; usage_monthly?: number } }>(path + "/keys/" + encodeURIComponent(user.key_hash!));
                     setKeyUsage({ user: user.external_user_id, usage: result.data.usage, daily: result.data.usage_daily, monthly: result.data.usage_monthly });
