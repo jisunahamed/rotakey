@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -139,6 +140,68 @@ func TestIntegrationBusinessBYOKAndCatalogWebhook(t *testing.T) {
 	s.deliverCatalogWebhooks(ctx)
 	if sends != 2 || !strings.Contains(call(200, "GET", "private", "alice", webhook, ""), catalog.Revision) {
 		t.Fatal("successful webhook was not acknowledged")
+	}
+}
+
+func TestIntegrationAdminCatalogWebhookSavesOnlyAfterVerifiedDelivery(t *testing.T) {
+	s := repairIntegrationServer(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(ctx, `INSERT INTO businesses(id,name,workspace_id,management_cipher)
+ VALUES('verify-hook','Verify hook','10000000-0000-4000-8000-000000000031', ''::bytea)`); err != nil {
+		t.Fatal(err)
+	}
+	catalog := updatePartnerCatalog(partnerCatalog{}, []partnerModelCard{{ID: "public/model"}}, time.Now().UTC())
+	if err := s.redis.Set(ctx, partnerCatalogKey, encodeBusinessJSON(catalog), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.redis.Del(ctx, partnerCatalogKey).Err() })
+	secret := strings.Repeat("s", 32)
+	var deliveries int
+	s.businessClient = &http.Client{Transport: businessTestTransport(func(r *http.Request) (*http.Response, error) {
+		deliveries++
+		raw, _ := io.ReadAll(r.Body)
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write([]byte(r.Header.Get("X-Rotakey-Timestamp") + "."))
+		_, _ = mac.Write(raw)
+		if !strings.Contains(string(raw), catalog.Revision) || r.Header.Get("X-Rotakey-Signature") != "sha256="+hex.EncodeToString(mac.Sum(nil)) {
+			t.Error("test delivery used wrong catalog or signing secret")
+		}
+		status := 200
+		if r.URL.Path == "/reject" {
+			status = 401
+		}
+		body := []byte("{}")
+		if r.URL.Path != "/wrong-ack" {
+			body = encodeBusinessJSON(map[string]any{"ok": true, "eventId": "verify-hook:" + catalog.Revision})
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	call := func(method, path, signingSecret string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/admin/businesses/verify-hook/catalog-webhook", bytes.NewReader(encodeBusinessJSON(map[string]string{"url": "https://torve.example" + path, "secret": signingSecret})))
+		r.SetPathValue("id", "verify-hook")
+		w := httptest.NewRecorder()
+		s.adminBusinessCatalogWebhook(w, r)
+		if w.Code != want {
+			t.Fatalf("expected HTTP %d, got %d %s", want, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	call("PUT", "/reject", secret, 422)
+	call("PUT", "/wrong-ack", secret, 422)
+	if status := call("GET", "", "", 200); !strings.Contains(status, `"enabled":false`) {
+		t.Fatal("failed verification created a webhook")
+	}
+	call("PUT", "/accepted", "", 400)
+	call("PUT", "/accepted", secret, 200)
+	call("PUT", "/reject", "", 422)
+	if status := call("GET", "", "", 200); !strings.Contains(status, "/accepted") || strings.Contains(status, secret) {
+		t.Fatal("failed verification replaced the prior webhook or exposed the signing secret")
+	}
+	call("PUT", "/new", "", 200)
+	s.deliverCatalogWebhooks(ctx)
+	if deliveries != 5 {
+		t.Fatalf("unexpected delivery count %d", deliveries)
 	}
 }
 

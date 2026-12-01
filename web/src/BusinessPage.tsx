@@ -68,6 +68,74 @@ function BusinessCatalog({ baseURL, copy }: { baseURL: string; copy: (text: stri
   </section>;
 }
 
+type WebhookStatus = {
+  enabled: boolean;
+  url?: string;
+  last_status?: number | null;
+  delivered_at?: string | null;
+};
+
+function CatalogWebhook({ path }: { path: string }) {
+  const endpoint = path + "/catalog-webhook";
+  const [saved, setSaved] = useState<WebhookStatus>();
+  const [url, setURL] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [verified, setVerified] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void api<WebhookStatus>(endpoint).then((status) => {
+      if (!active) return;
+      setSaved(status);
+      setURL(status.url ?? "");
+    }).catch((failure: unknown) => {
+      if (active) setError(errorMessage(failure));
+    }).finally(() => {
+      if (active) setBusy(false);
+    });
+    return () => { active = false; };
+  }, [endpoint]);
+
+  return <section className="biz-block">
+    <div className="biz-row">
+      <div><h3>Catalog webhook</h3><p>Send catalog updates to your backend.</p></div>
+      {saved && <BusinessStatus text={saved.enabled ? "Configured" : "Not configured"} />}
+    </div>
+    <form className="biz-form" onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const secret = new FormData(form).get("signing-secret")?.toString() ?? "";
+      setBusy(true);
+      setVerified(false);
+      setError("");
+      void api<WebhookStatus>(endpoint, { method: "PUT", json: { url, secret } }).then((status) => {
+        setSaved(status);
+        setURL(status.url ?? "");
+        form.reset();
+        setVerified(true);
+      }).catch((failure: unknown) => setError(errorMessage(failure))).finally(() => setBusy(false));
+    }}>
+      <label><span>Callback URL</span>
+        <input type="url" value={url} onChange={(event) => {
+          setURL(event.target.value);
+          setVerified(false);
+        }} placeholder="https://your-api.example/webhooks/rotakey/catalog" required />
+      </label>
+      <label><span>Signing secret</span>
+        <input type="password" name="signing-secret" autoComplete="new-password" maxLength={1024} required={saved?.enabled === false} />
+        <small>{saved?.enabled ? "Leave blank to keep the saved secret on the same host." : "Use the secret configured on your receiver."}</small>
+      </label>
+      <div className="biz-form-footer">
+        <Button type="submit" disabled={busy || !url.trim()}>{busy ? "Checking…" : "Verify & Save"}</Button>
+      </div>
+    </form>
+    {error && <p className="biz-error" role="alert">{error}</p>}
+    {verified && <p role="status">Webhook verified and saved.</p>}
+    {saved?.delivered_at && <p>Last delivery HTTP {saved.last_status} · {new Date(saved.delivered_at).toLocaleString()}</p>}
+  </section>;
+}
+
 export function BusinessPage({ notify }: { notify: (message: string, tone?: "success" | "danger") => void }) {
   const [view, setView] = useState<BusinessView>("Connection");
   const [initial, setInitial] = useState(true);
@@ -283,6 +351,7 @@ export function BusinessPage({ notify }: { notify: (message: string, tone?: "suc
             </div>}
           </section>
           <BusinessCatalog baseURL={baseURL} copy={copy} />
+          <CatalogWebhook key={current.id} path={path} />
         </div>}
 
         {current && (view === "Users" || view === "Usage" || view === "Activity") && <div className="biz-content">

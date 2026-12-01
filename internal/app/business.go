@@ -48,6 +48,8 @@ func (s *Server) registerBusiness(mux *http.ServeMux) {
 		s.businessUsageList(w, r, r.PathValue("id"))
 	})
 	admin("GET /api/admin/businesses/{id}/audit", s.businessAuditList)
+	admin("GET /api/admin/businesses/{id}/catalog-webhook", s.adminBusinessCatalogWebhook)
+	admin("PUT /api/admin/businesses/{id}/catalog-webhook", s.adminBusinessCatalogWebhook)
 	admin("GET /api/admin/businesses/{id}/keys/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		b, err := s.loadBusiness(r.Context(), r.PathValue("id"))
 		hash := r.PathValue("hash")

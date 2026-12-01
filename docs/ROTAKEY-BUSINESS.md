@@ -62,6 +62,13 @@ Business model call মূল **Requests** পেজে `Business · Torve` ন�
 
 ### Catalog webhook
 
+Rotakey Admin-এ **Business → Torve → Connection → Catalog webhook** খুলুন।
+Callback URL এবং receiver-এ configured signing secret দিয়ে **Verify & Save**
+চাপুন। Rotakey বর্তমান catalog revision-এর signed event পাঠায়। Receiver 2xx
+ও `{"ok":true,"eventId":"<received event_id>"}` পাঠালে URL সেভ হয়। একই host-এ
+URL বদলাতে saved secret আবার দিতে হয় না।
+Torve-এর নিজস্ব registration flow প্রথমবার দুই পাশের shared secret সেট করে দিতে পারে।
+
 Torve-তে public HTTPS callback বানান। Business token দিয়ে একবার `PUT /v1/catalog/webhook` করুন। Body-তে callback-এর `url` ও কমপক্ষে ৩২ byte-এর shared `secret` দিন।
 
 ```bash

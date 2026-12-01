@@ -8,12 +8,113 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+func (s *Server) adminBusinessCatalogWebhook(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx := r.Context()
+	var exists bool
+	if err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM businesses WHERE id=$1)", id).Scan(&exists); err != nil {
+		businessDBError(w)
+		return
+	}
+	if !exists {
+		businessNotFound(w)
+		return
+	}
+	if r.Method == http.MethodGet {
+		s.businessCatalogWebhook(w, r, businessProfile{ID: id})
+		return
+	}
+	var in struct {
+		URL    string `json:"url"`
+		Secret string `json:"secret"`
+	}
+	if err := decodeJSON(w, r, 16<<10, &in); err != nil {
+		return
+	}
+	endpoint, err := validateProviderURL(in.URL, false)
+	if err != nil {
+		writeError(w, 400, "invalid_webhook_url", err.Error())
+		return
+	}
+	var previousID, previousURL string
+	var cipher []byte
+	err = s.db.QueryRow(ctx, "SELECT config_id,destination,secret_cipher FROM business_catalog_webhooks WHERE business_id=$1", id).
+		Scan(&previousID, &previousURL, &cipher)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		businessDBError(w)
+		return
+	}
+	if in.Secret == "" {
+		previous, _ := url.Parse(previousURL)
+		if len(cipher) == 0 || previous == nil || !strings.EqualFold(previous.Host, endpoint.Host) {
+			writeError(w, 400, "webhook_secret_required", "Enter the signing secret configured on the receiver.")
+			return
+		}
+	} else {
+		if len(in.Secret) < 32 || len(in.Secret) > 1024 {
+			writeError(w, 400, "invalid_webhook_secret", "The signing secret must be 32 to 1024 bytes.")
+			return
+		}
+		cipher, err = s.vault.Encrypt([]byte(in.Secret))
+		if err != nil {
+			businessDBError(w)
+			return
+		}
+	}
+	catalog, err := s.loadPartnerCatalog(ctx)
+	if err != nil || catalog.Revision == "" || catalog.SchemaVersion != partnerCatalogSchema {
+		writeError(w, 503, "catalog_unavailable", "Wait for the current model catalog to sync, then try again.")
+		return
+	}
+	configID, err := newID("hook")
+	if err != nil {
+		businessDBError(w)
+		return
+	}
+	status, acknowledged := s.sendCatalogWebhook(ctx, catalogWebhookDelivery{business: id, destination: endpoint.String(), secret: cipher}, catalog, true)
+	if status/100 != 2 {
+		message := "The receiver could not be reached to verify the webhook."
+		if status != 0 {
+			message = fmt.Sprintf("The receiver returned HTTP %d. Check the callback URL and the receiver's signing secret.", status)
+		}
+		writeError(w, 422, "webhook_verification_failed", message)
+		return
+	}
+	if !acknowledged {
+		writeError(w, 422, "webhook_acknowledgement_missing", "The receiver did not acknowledge the signed catalog event.")
+		return
+	}
+	var deliveredAt time.Time
+	err = s.db.QueryRow(ctx, `INSERT INTO business_catalog_webhooks AS existing
+ (business_id,config_id,destination,secret_cipher,delivered_revision,last_status,delivered_at)
+ SELECT $1,$2,$3,$4,$5,$6,NOW() WHERE $7='' OR EXISTS (
+   SELECT 1 FROM business_catalog_webhooks WHERE business_id=$1 AND config_id=$7
+ )
+ ON CONFLICT (business_id) DO UPDATE SET config_id=EXCLUDED.config_id,destination=EXCLUDED.destination,
+ secret_cipher=EXCLUDED.secret_cipher,delivered_revision=EXCLUDED.delivered_revision,last_status=EXCLUDED.last_status,
+ delivered_at=EXCLUDED.delivered_at,next_attempt_at=NOW() WHERE existing.config_id=$7
+ RETURNING delivered_at`, id, configID, endpoint.String(), cipher, catalog.Revision, status, previousID).Scan(&deliveredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, 409, "webhook_changed", "The webhook changed during verification. Refresh and try again.")
+		return
+	}
+	if err != nil {
+		businessDBError(w)
+		return
+	}
+	s.logBusiness(ctx, id, "business.catalog_webhook.verified", "", 200)
+	writeJSON(w, 200, map[string]any{"enabled": true, "url": endpoint.String(), "delivered_revision": catalog.Revision, "last_status": status, "delivered_at": deliveredAt})
+}
 
 func (s *Server) businessCatalogWebhook(w http.ResponseWriter, r *http.Request, b businessProfile) {
 	ctx := r.Context()
@@ -112,7 +213,7 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 		if err != nil || claimed.RowsAffected() != 1 {
 			continue
 		}
-		status := s.sendCatalogWebhook(ctx, delivery, catalog)
+		status, _ := s.sendCatalogWebhook(ctx, delivery, catalog, false)
 		if status/100 == 2 {
 			_, _ = s.db.Exec(ctx, `UPDATE business_catalog_webhooks SET last_status=$2,delivered_revision=$3,delivered_at=NOW() WHERE config_id=$1`,
 				delivery.id, status, catalog.Revision)
@@ -122,13 +223,14 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 	}
 }
 
-func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhookDelivery, catalog partnerCatalog) int {
+func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhookDelivery, catalog partnerCatalog, verify bool) (int, bool) {
 	secret, err := s.vault.Decrypt(delivery.secret)
 	if err != nil {
-		return 0
+		return 0, false
 	}
+	eventID := delivery.business + ":" + catalog.Revision
 	body := encodeBusinessJSON(map[string]any{
-		"type": "catalog.updated", "event_id": delivery.business + ":" + catalog.Revision,
+		"type": "catalog.updated", "event_id": eventID,
 		"business_id": delivery.business, "revision": catalog.Revision, "previous_revision": catalog.PreviousRevision,
 		"model_count": len(catalog.Data), "checked_at": catalog.CheckedAt, "changed_at": catalog.ChangedAt,
 		"catalog_path": "/v1/catalog/models", "changes": catalog.Changes,
@@ -137,19 +239,31 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 	signature := hmac.New(sha256.New, secret)
 	_, _ = signature.Write([]byte(timestamp + "."))
 	_, _ = signature.Write(body)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	timeout := 8 * time.Second
+	if verify {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, delivery.destination, bytes.NewReader(body))
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Rotakey-Timestamp", timestamp)
 	req.Header.Set("X-Rotakey-Signature", "sha256="+hex.EncodeToString(signature.Sum(nil)))
 	res, err := s.businessHTTPClient().Do(req)
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	_ = res.Body.Close()
-	return res.StatusCode
+	defer res.Body.Close()
+	if !verify || res.StatusCode/100 != 2 {
+		return res.StatusCode, false
+	}
+	raw, truncated, err := boundedBody(res.Body, 64<<10)
+	var ack struct {
+		OK      bool   `json:"ok"`
+		EventID string `json:"eventId"`
+	}
+	return res.StatusCode, err == nil && !truncated && json.Unmarshal(raw, &ack) == nil && ack.OK && ack.EventID == eventID
 }
