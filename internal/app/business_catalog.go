@@ -20,27 +20,29 @@ import (
 const (
 	partnerCatalogKey      = "business:public-model-catalog:v1"
 	partnerCatalogInterval = 6 * time.Hour
-	partnerCatalogSchema   = 2
+	partnerCatalogSchema   = 3
 	partnerCatalogRetry    = 15 * time.Minute
 )
 
 type partnerModelCard struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Context     *int            `json:"context_length"`
-	MaxOutput   *int            `json:"max_output_tokens"`
-	Input       []string        `json:"input_modalities"`
-	Output      []string        `json:"output_modalities"`
-	Tools       *bool           `json:"tool_calling"`
-	Vision      *bool           `json:"vision_input"`
-	Pricing     json.RawMessage `json:"pricing"`
-	Parameters  json.RawMessage `json:"supported_parameters"`
-	Endpoints   json.RawMessage `json:"endpoints"`
-	Voices      json.RawMessage `json:"supported_voices"`
-	Limits      json.RawMessage `json:"per_request_limits"`
-	Tasks       []string        `json:"modality_pairs"`
-	Metadata    json.RawMessage `json:"upstream_metadata"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	Context        *int            `json:"context_length"`
+	MaxOutput      *int            `json:"max_output_tokens"`
+	Input          []string        `json:"input_modalities"`
+	Output         []string        `json:"output_modalities"`
+	Tools          *bool           `json:"tool_calling"`
+	Vision         *bool           `json:"vision_input"`
+	Pricing        json.RawMessage `json:"pricing"`
+	Parameters     json.RawMessage `json:"supported_parameters"`
+	Endpoints      json.RawMessage `json:"endpoints"`
+	InferencePaths []string        `json:"inference_endpoints"`
+	ModelType      string          `json:"model_type,omitempty"`
+	Voices         json.RawMessage `json:"supported_voices"`
+	Limits         json.RawMessage `json:"per_request_limits"`
+	Tasks          []string        `json:"modality_pairs"`
+	Metadata       json.RawMessage `json:"upstream_metadata"`
 }
 
 type partnerCatalog struct {
@@ -98,7 +100,10 @@ func decodePartnerCatalog(body []byte) ([]partnerModelCard, error) {
 			Context: positiveCatalogInt(model.ContextLength), MaxOutput: positiveCatalogInt(model.TopProvider.MaxCompletionTokens), Input: model.Architecture.Input, Output: model.Architecture.Output,
 			Pricing: canonicalCatalogJSON(model.Pricing), Parameters: canonicalCatalogJSON(model.Supported), Endpoints: canonicalCatalogJSON(extra.Endpoints),
 			Voices: canonicalCatalogJSON(extra.Voices), Limits: canonicalCatalogJSON(extra.Limits),
-			Tasks: catalogModalityPairs(model.Architecture.Input, model.Architecture.Output), Metadata: canonicalCatalogJSON(raw)}
+			InferencePaths: openRouterInferencePaths(model.Endpoints), Tasks: catalogModalityPairs(model.Architecture.Input, model.Architecture.Output), Metadata: canonicalCatalogJSON(raw)}
+		if len(model.Architecture.Output) > 0 {
+			card.ModelType = openRouterModelType(model.Architecture.Output)
+		}
 		if card.Context == nil {
 			card.Context = positiveCatalogInt(model.TopProvider.ContextLength)
 		}

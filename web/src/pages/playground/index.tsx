@@ -64,6 +64,21 @@ import {
 
 type Route = ModelRoute & { provider: Provider; credentials: Credential[] };
 
+function supportsConversation(model: ModelRoute) {
+  const profile = model.capability_profile;
+  const endpoints = profile?.inference_endpoints;
+  if (endpoints) {
+    return endpoints.split(",").some((path) =>
+      ["/v1/chat/completions", "/v1/responses", "/v1/messages"].includes(path)
+    );
+  }
+  const kind = profile?.model_type;
+  if (kind && ["decisions", "embeddings", "rerank", "image", "video", "audio_speech", "audio_transcription"].includes(kind)) {
+    return false;
+  }
+  return model.supports_chat || model.supports_responses || model.supports_messages;
+}
+
 /** What the console can say about a route without sending anything to it. The
  *  playground never probes: probing is Models' job, and a page that quietly
  *  fired requests at every route it listed would be spending the operator's
@@ -202,7 +217,7 @@ export function PlaygroundPage({
   const routes: Route[] = useMemo(
     () =>
       providers.flatMap((provider) =>
-        provider.models.map((model) => ({ ...model, provider, credentials: provider.credentials }))
+        provider.models.filter(supportsConversation).map((model) => ({ ...model, provider, credentials: provider.credentials }))
       ),
     [providers]
   );

@@ -51,3 +51,11 @@ func TestPartnerCatalogTracksChangesAndMissingFacts(t *testing.T) {
 		t.Fatal("empty catalog should not replace a good snapshot")
 	}
 }
+
+func TestPartnerCatalogPublishesGatewayPathsForDecider(t *testing.T) {
+	cards, err := decodePartnerCatalog([]byte(`{"data":[{"id":"perplexity/pplx-decider-v1.3:free","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/alpha/extractions","/api/alpha/decisions"]}]}`))
+	if err != nil || len(cards) != 1 || cards[0].ModelType != "decisions" ||
+		strings.Join(cards[0].InferencePaths, ",") != "/alpha/decisions,/alpha/extractions" {
+		t.Fatalf("invalid Decider discovery: %v %v", cards, err)
+	}
+}

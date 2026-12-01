@@ -30,10 +30,58 @@ Use `GET /v1/catalog/status` with the same token for metadata without the model 
 | `modality_pairs` | Use labels such as `text_to_image` and `image_to_text` for discovery. These combine the published input and output lists. Check the endpoint for the combinations it accepts. |
 | `pricing` | Use the upstream decimal prices. Text `prompt` and `completion` are USD per token. Multiply by 1,000,000 using decimal arithmetic for USD per million tokens. Render media rates in their own units. |
 | `supported_parameters`, `endpoints` | Show the available settings and API paths when reported. |
+| `model_type`, `inference_endpoints` | Use the type as a card label and the Rotakey paths to choose forms and send requests. A null endpoint list means there was no usable upstream list. |
 | `supported_voices`, `per_request_limits` | Show voice choices and request limits when reported. |
 | `upstream_metadata` | The full public OpenRouter model record. Read extra fields such as architecture and default parameters here. Parameter counts can be shown when OpenRouter publishes them. |
 
 Published catalog prices and model-wide features are discovery information. The endpoint OpenRouter selects can affect capabilities and the final charge. For actual costs use the Business request usage API. [OpenRouter Models API](https://openrouter.ai/docs/api_reference/models)
+
+## Call the endpoint the card advertises
+
+Call paths relative to the Business root with the Business token and
+`X-Rotakey-User-Id`. Use the path from the selected card's
+`inference_endpoints`. Use the upstream request and response schema for that
+path, including its content type. The same model can expose multiple endpoints.
+Use a chat composer for models advertising a conversation endpoint and
+task-specific forms for the other endpoints.
+
+| Task | Rotakey path | Input and result |
+| --- | --- | --- |
+| Conversation | `/v1/chat/completions`, `/v1/responses`, `/v1/messages` | Messages or input in the selected wire format. Read the endpoint's JSON or SSE result. |
+| Decisions | `/alpha/decisions` | Send `state` and named `questions`. Read typed answers and probabilities. |
+| Extractions | `/alpha/extractions` | Send `state` and named `fields`. Read extracted values and their evidence. |
+| Embeddings | `/v1/embeddings` | Send `input`. Read vectors from `data`. |
+| Rerank | `/v1/rerank` | Send `query`, `documents` and optional `top_n`. Read ranked results. |
+| Image generation | `/v1/images` | Send a prompt and model-supported image settings or references. |
+| Video generation | `/v1/videos` | Submit a job, then poll `GET /v1/videos/{id}`. |
+| Text to speech | `/v1/audio/speech` | Send text and a supported voice. Read the audio response. |
+| Transcription | `/v1/audio/transcriptions` | Send the model and audio using the supported JSON or multipart form. |
+| Batch | `/v1/batches` | Submit an eligible OpenRouter batch and poll `GET /v1/batches/{id}`. |
+
+For example, on the Decider V1.3 card choose `/alpha/decisions` for a
+classification form.
+
+```bash
+curl --fail-with-body "$ROTAKEY_BUSINESS_URL/alpha/decisions" \
+  -H "Authorization: Bearer $ROTAKEY_BUSINESS_TOKEN" \
+  -H "X-Rotakey-User-Id: $TORVE_EXTERNAL_USER_ID" \
+  -H "Content-Type: application/json" \
+  --data '{
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": "The invoice has been paid in full.",
+    "questions": {
+      "paid": {
+        "type": "noul",
+        "instructions": "Does the text say that the invoice was paid?"
+      }
+    }
+  }'
+```
+
+Read `answers.paid` from the native response. An application that needs to
+generate an invoice title can select a conversation model for that task.
+[Decider model API](https://openrouter.ai/perplexity/pplx-decider-v1.3%3Afree/)
+· [OpenRouter native modality overview](https://openrouter.ai/blog/insights/every-modality-one-api/)
 
 ## Keep the catalog up to date
 

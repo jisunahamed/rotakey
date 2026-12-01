@@ -199,9 +199,6 @@ func playgroundTurnList(turns []playgroundMessage) []map[string]any {
 }
 
 func (s *Server) playgroundProtocol(r *http.Request, input playgroundInput) (string, error) {
-	if input.Protocol != playgroundProtocolAuto {
-		return input.Protocol, nil
-	}
 	settings, _, err := s.settings(r.Context())
 	if err != nil {
 		return "", fmt.Errorf("gateway settings are unavailable")
@@ -210,22 +207,42 @@ func (s *Server) playgroundProtocol(r *http.Request, input playgroundInput) (str
 	if err != nil || len(routes) == 0 {
 		return "", fmt.Errorf("the requested model alias is not enabled")
 	}
-	for _, route := range routes {
-		if route.Model.SupportsChat {
-			return playgroundProtocolChat, nil
+	return choosePlaygroundProtocol(routes, input.Protocol)
+}
+
+func choosePlaygroundProtocol(routes []routeRuntime, protocol string) (string, error) {
+	for _, mode := range []string{playgroundProtocolChat, playgroundProtocolResponses, playgroundProtocolMessages} {
+		if protocol != playgroundProtocolAuto && protocol != mode {
+			continue
+		}
+		publicMode := mode
+		if mode == playgroundProtocolMessages {
+			publicMode = messageModeAnthropic
+		}
+		for _, route := range routes {
+			if !routeSupportsRequest(route, dispatchRequest{PublicMode: publicMode}) {
+				continue
+			}
+			if protocol != playgroundProtocolAuto || isOpenRouterProvider(route.Provider) ||
+				(mode == playgroundProtocolChat && route.Model.SupportsChat) ||
+				(mode == playgroundProtocolResponses && route.Model.SupportsResponses) ||
+				(mode == playgroundProtocolMessages && route.Model.SupportsMessages) {
+				return mode, nil
+			}
 		}
 	}
+	var paths []string
 	for _, route := range routes {
-		if route.Model.SupportsResponses {
-			return playgroundProtocolResponses, nil
+		if isOpenRouterProvider(route.Provider) {
+			for _, path := range modelCapabilities(route)["endpoints"].([]string) {
+				paths = appendUniqueStrings(paths, path)
+			}
 		}
 	}
-	for _, route := range routes {
-		if route.Model.SupportsMessages {
-			return playgroundProtocolMessages, nil
-		}
+	if len(paths) > 0 {
+		return "", fmt.Errorf("this model does not support the selected conversation endpoint; use its supported API endpoint: %s", strings.Join(paths, ", "))
 	}
-	return "", fmt.Errorf("the requested model has no enabled inference protocol")
+	return "", fmt.Errorf("the requested model has no enabled conversation protocol")
 }
 
 func (s *Server) handlePlaygroundRun(w http.ResponseWriter, r *http.Request) {

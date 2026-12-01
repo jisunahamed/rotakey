@@ -40,6 +40,7 @@ Torve backend `data` থেকে cards বানাবে। এই endpoint-�
 | `tool_calling`, `vision_input` | Tool calling এবং image input support |
 | `input_modalities`, `output_modalities` | Text, image, audio, video ও অন্যান্য input/output |
 | `modality_pairs` | `text_to_image`, `image_to_text` ইত্যাদি দিয়ে কার্ড গ্রুপ করুন। নির্দিষ্ট endpoint কোন জোড়া নেয় তা আলাদাভাবে যাচাই করুন। |
+| `model_type`, `inference_endpoints` | Torve কোন form দেখাবে এবং কোন Rotakey path-এ request পাঠাবে তা নির্ধারণ করুন। |
 | `pricing` | OpenRouter-এর প্রকাশিত USD rates |
 | `supported_parameters`, `endpoints`, `supported_voices` | Catalog-এ থাকলে model settings, API paths ও voices |
 | `upstream_metadata` | OpenRouter-এর সম্পূর্ণ public model record। Parameter count বা অন্য field প্রকাশিত থাকলে এখানে পাওয়া যাবে। |
@@ -54,6 +55,8 @@ Rotakey প্রায় প্রতি ৬ ঘণ্টায় OpenRouter 
 - Refresh ব্যর্থ হলে সর্বশেষ সফল তালিকা থাকে। `stale` ও `last_refresh_failed` দিয়ে status দেখান।
 
 এই catalog public discovery-এর জন্য। User key তৈরি হলে পরের ধাপের endpoint দিয়ে ওই user-এর উপলব্ধ মডেল যাচাই করুন।
+
+Decisions, Extractions, Embeddings, Rerank, Image, Video, Speech ও Transcription-এর আলাদা API schema আছে। Model card-এর `inference_endpoints` দেখে সেই API-এর request body পাঠান। Endpoint table ও Decider-এর sample call দেখুন। [Torve model catalog API](TORVE-MODEL-CATALOG.md#call-the-endpoint-the-card-advertises)
 
 Business model call মূল **Requests** পেজে `Business · Torve` নামে দেখা যায়। Global body capture চালু থাকলে request ও response body encrypted অবস্থায় সেভ হয়। Key provisioning ও Business management এই body capture-এর বাইরে।
 

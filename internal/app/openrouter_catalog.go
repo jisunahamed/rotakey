@@ -24,10 +24,45 @@ type openRouterModel struct {
 	} `json:"architecture"`
 	Supported   json.RawMessage `json:"supported_parameters"`
 	Pricing     json.RawMessage `json:"pricing"`
+	Endpoints   json.RawMessage `json:"endpoints"`
 	TopProvider struct {
 		ContextLength       int `json:"context_length"`
 		MaxCompletionTokens int `json:"max_completion_tokens"`
 	} `json:"top_provider"`
+}
+
+func openRouterInferencePaths(raw json.RawMessage) []string {
+	var declared []string
+	if json.Unmarshal(raw, &declared) != nil || declared == nil {
+		return nil
+	}
+	paths := []string{}
+	for _, value := range declared {
+		path := strings.TrimPrefix(value, "/api")
+		if route, ok := findBusinessInferenceRoute(http.MethodPost, path); ok && route.Mode == "inference" {
+			paths = appendUniqueStrings(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func openRouterModelType(output []string) string {
+	if !slices.Contains(output, "text") {
+		for _, kind := range []string{"embeddings", "rerank", "decisions", "transcription", "speech", "image", "video"} {
+			if slices.Contains(output, kind) {
+				switch kind {
+				case "transcription":
+					return "audio_transcription"
+				case "speech":
+					return "audio_speech"
+				default:
+					return kind
+				}
+			}
+		}
+	}
+	return "text"
 }
 
 func openRouterModelFacts(raw json.RawMessage) (map[string]string, error) {
@@ -72,19 +107,11 @@ func openRouterModelFacts(raw json.RawMessage) (map[string]string, error) {
 	if slices.Contains(m.Architecture.Output, "audio") {
 		p["audio_output"] = "catalog_supported"
 	}
-	p["model_type"] = "text"
-	for _, kind := range []string{"embeddings", "rerank", "decisions", "transcription", "speech", "image", "video"} {
-		if slices.Contains(m.Architecture.Output, kind) && !slices.Contains(m.Architecture.Output, "text") {
-			p["model_type"] = kind
-			break
-		}
-	}
+	p["model_type"] = openRouterModelType(m.Architecture.Output)
 	switch p["model_type"] {
-	case "transcription":
-		p["model_type"] = "audio_transcription"
+	case "audio_transcription":
 		p["audio/transcriptions"] = "native"
-	case "speech":
-		p["model_type"] = "audio_speech"
+	case "audio_speech":
 		p["audio/speech"] = "native"
 	case "image":
 		p["image_generation"] = "native"
@@ -104,6 +131,7 @@ func openRouterModelFacts(raw json.RawMessage) (map[string]string, error) {
 	if slices.Contains(m.Architecture.Output, "image") {
 		p["image_generation"] = "native"
 	}
+	p["inference_endpoints"] = strings.Join(openRouterInferencePaths(m.Endpoints), ",")
 	return p, nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,6 +42,8 @@ func openRouterPath(req dispatchRequest) string {
 		return "/responses"
 	case messageModeAnthropic:
 		return "/messages"
+	case messageModeEmbeddings:
+		return "/embeddings"
 	}
 	return "/" + strings.TrimPrefix(req.Endpoint, "/")
 }
@@ -48,6 +51,13 @@ func openRouterPath(req dispatchRequest) string {
 // Native routing is independent of APIFormat and learned generic repairs. The
 // upstream accepts all three conversation wire protocols for its text models.
 func openRouterSupports(route routeRuntime, req dispatchRequest) bool {
+	if paths := route.Model.CapabilityProfile["inference_endpoints"]; paths != "" {
+		path := openRouterPath(req)
+		if !strings.HasPrefix(path, "/alpha/") {
+			path = "/v1" + path
+		}
+		return slices.Contains(strings.Split(paths, ","), path)
+	}
 	kind := route.Model.CapabilityProfile["model_type"]
 	switch req.PublicMode {
 	case messageModeAudio:

@@ -132,6 +132,39 @@ func TestOpenRouterCatalogAllModalitiesAndTypedMetadata(t *testing.T) {
 	}
 }
 
+func TestOpenRouterDeclaredEndpointsDriveNativeRoutingAndPlayground(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		req  dispatchRequest
+	}{
+		{"/alpha/decisions", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "alpha/decisions"}},
+		{"/alpha/extractions", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "alpha/extractions"}},
+		{"/v1/embeddings", dispatchRequest{PublicMode: messageModeEmbeddings}},
+		{"/v1/rerank", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "rerank"}},
+		{"/v1/images", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "images"}},
+		{"/v1/videos", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "videos"}},
+		{"/v1/audio/speech", dispatchRequest{PublicMode: messageModeAudio, Endpoint: "audio/speech"}},
+		{"/v1/audio/transcriptions", dispatchRequest{PublicMode: messageModeAudio, Endpoint: "audio/transcriptions"}},
+		{"/v1/batches", dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "batches"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			raw := mustJSON(map[string]any{"id": "vendor/example", "endpoints": []string{"/api" + tc.path, "/api/v1/models/vendor/example/endpoints"}})
+			profile, err := openRouterModelFacts(raw)
+			if err != nil || profile["inference_endpoints"] != tc.path {
+				t.Fatalf("incorrect public endpoints: %v %v", profile, err)
+			}
+			route := routeRuntime{Provider: Provider{BaseURL: "https://openrouter.ai/api/v1"}, Model: ModelRoute{CapabilityProfile: profile, SupportsChat: true}}
+			if !openRouterSupports(route, tc.req) || openRouterSupports(route, dispatchRequest{PublicMode: messageModeChat}) {
+				t.Fatal("routing ignored declared upstream endpoints")
+			}
+			for _, mode := range []string{playgroundProtocolAuto, playgroundProtocolChat} {
+				if _, err := choosePlaygroundProtocol([]routeRuntime{route}, mode); err == nil {
+					t.Fatal("chat Playground accepted a dedicated-only route")
+				}
+			}
+		})
+	}
+}
 func TestOpenRouterObserverFragmentedMultilineAndLateUsage(t *testing.T) {
 	o := newOpenRouterObserver(true, 10)
 	wire := ": OPENROUTER PROCESSING\r\n\r\ndata: {\"id\":\"gen-x\",\n" + "data: \"usage\":{\"prompt_tokens\":100,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":80},\"cost\":0.00001}}\n\n" + "data: [DONE]\n\n"

@@ -205,7 +205,11 @@ func (s *Server) dispatchBusinessBYOK(w http.ResponseWriter, r *http.Request, b 
 	}
 	ctx, cancel := context.WithTimeout(admission, 15*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, r.Method, cfg.baseURL+strings.TrimPrefix(path, "/v1"), bytes.NewReader(raw))
+	target := cfg.baseURL + strings.TrimPrefix(path, "/v1")
+	if strings.HasPrefix(path, "/alpha/") {
+		target = strings.TrimSuffix(cfg.baseURL, "/v1") + path
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, target, bytes.NewReader(raw))
 	if err != nil {
 		businessDBError(w)
 		return
