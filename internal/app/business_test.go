@@ -173,12 +173,37 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 		t.Fatalf("cross-business key got %d", w.Code)
 	}
 	wire := `{"model":"x/model","stream":true,"thinking":{"type":"adaptive"},"tools":[{"name":"test"}]}`
-	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+	for i, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+		capture := i > 0
+		if _, e := s.db.Exec(ctx, `UPDATE app_settings SET capture_all_requests=$1 WHERE id=1`, capture); e != nil {
+			t.Fatal(e)
+		}
 		w := call("a", "a", "POST", path, wire, "")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "thinking") || firstWire.Load() != wire {
 			t.Fatalf("stream input/output changed for %s: %d %s", path, w.Code, w.Body.String())
 		}
 		id := w.Header().Get("X-Request-ID")
+		var model, provider, user string
+		var input int64
+		var request, response []byte
+		if err := s.db.QueryRow(ctx, `SELECT model_alias,provider_name,credential_label,input_tokens,request_body_cipher,response_body_cipher FROM request_logs WHERE request_id=$1`, id).Scan(&model, &provider, &user, &input, &request, &response); err != nil {
+			t.Fatal(err)
+		}
+		if model != "x/model" || !strings.HasPrefix(provider, "Business · ") || user != "customer-1" || input != 12 {
+			t.Fatalf("business log metadata missing: %s %s %s %d", model, provider, user, input)
+		}
+		if capture {
+			rawRequest, err := s.vault.Decrypt(request)
+			if err != nil || string(rawRequest) != wire {
+				t.Fatalf("request body capture failed: %v", err)
+			}
+			rawResponse, err := s.vault.Decrypt(response)
+			if err != nil || string(rawResponse) != w.Body.String() {
+				t.Fatalf("stream capture failed: %v", err)
+			}
+		} else if len(request) != 0 || len(response) != 0 {
+			t.Fatal("business bodies were stored while capture was disabled")
+		}
 		if w = call("b", "b", "GET", "/v1/requests/"+id+"/usage", "", ""); w.Code != 404 {
 			t.Fatalf("cross-business usage got %d", w.Code)
 		}
@@ -209,6 +234,10 @@ func TestIntegrationBusinessIsolationProvisioningAndStreaming(t *testing.T) {
 	}
 	if w = call("a", "a", "POST", "/v1/keys", create, "concurrent-create"); w.Code != 409 || strings.Contains(w.Body.String(), "upstream-user-1") {
 		t.Fatalf("revoked key secret remained replayable: %d", w.Code)
+	}
+	var logs int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM request_logs`).Scan(&logs); err != nil || logs != 3 {
+		t.Fatalf("expected only three model request logs, got %d: %v", logs, err)
 	}
 }
 

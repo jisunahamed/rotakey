@@ -33,6 +33,8 @@ type CatalogStatus = {
   model_count: number;
   checked_at: string;
   changed_at: string;
+  next_check_at?: string;
+  refresh_interval_hours?: number;
   stale: boolean;
   last_refresh_failed: boolean;
   changes: { added: string[]; removed: string[]; updated: string[] };
@@ -58,7 +60,8 @@ function BusinessCatalog({ baseURL, copy }: { baseURL: string; copy: (text: stri
       <code>{url}</code><Button variant="quiet" type="button" onClick={() => void copy(url, "Catalog URL")}><Copy size={14} /> Copy</Button>
     </dd></dl>
     {status ? <>
-      <BusinessMetrics items={[[ "Models", status.model_count.toLocaleString() ], [ "Last checked", new Date(status.checked_at).toLocaleDateString() ], [ "Last changed", new Date(status.changed_at).toLocaleDateString() ]]} />
+      <BusinessMetrics items={[[ "Models", status.model_count.toLocaleString() ], [ "Last checked", new Date(status.checked_at).toLocaleString() ], [ "Last changed", new Date(status.changed_at).toLocaleString() ]]} />
+      {status.next_check_at && <p>Next check around {new Date(status.next_check_at).toLocaleString()}. Checks run every {status.refresh_interval_hours ?? 6} hours.</p>}
       <p>Latest revision: {status.changes.added.length} added, {status.changes.updated.length} updated, {status.changes.removed.length} removed.</p>
     </> : <p role="status">{message || "Checking catalog status…"}</p>}
   </section>;

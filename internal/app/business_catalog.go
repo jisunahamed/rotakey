@@ -19,7 +19,8 @@ import (
 
 const (
 	partnerCatalogKey      = "business:public-model-catalog:v1"
-	partnerCatalogInterval = 24 * time.Hour
+	partnerCatalogInterval = 6 * time.Hour
+	partnerCatalogSchema   = 2
 	partnerCatalogRetry    = 15 * time.Minute
 )
 
@@ -38,9 +39,12 @@ type partnerModelCard struct {
 	Endpoints   json.RawMessage `json:"endpoints"`
 	Voices      json.RawMessage `json:"supported_voices"`
 	Limits      json.RawMessage `json:"per_request_limits"`
+	Tasks       []string        `json:"modality_pairs"`
+	Metadata    json.RawMessage `json:"upstream_metadata"`
 }
 
 type partnerCatalog struct {
+	SchemaVersion     int                   `json:"schema_version"`
 	Data              []partnerModelCard    `json:"data"`
 	Revision          string                `json:"revision"`
 	PreviousRevision  string                `json:"previous_revision,omitempty"`
@@ -93,7 +97,8 @@ func decodePartnerCatalog(body []byte) ([]partnerModelCard, error) {
 		card := partnerModelCard{ID: model.ID, Name: valueOr(model.Name, model.ID), Description: extra.Description,
 			Context: positiveCatalogInt(model.ContextLength), MaxOutput: positiveCatalogInt(model.TopProvider.MaxCompletionTokens), Input: model.Architecture.Input, Output: model.Architecture.Output,
 			Pricing: canonicalCatalogJSON(model.Pricing), Parameters: canonicalCatalogJSON(model.Supported), Endpoints: canonicalCatalogJSON(extra.Endpoints),
-			Voices: canonicalCatalogJSON(extra.Voices), Limits: canonicalCatalogJSON(extra.Limits)}
+			Voices: canonicalCatalogJSON(extra.Voices), Limits: canonicalCatalogJSON(extra.Limits),
+			Tasks: catalogModalityPairs(model.Architecture.Input, model.Architecture.Output), Metadata: canonicalCatalogJSON(raw)}
 		if card.Context == nil {
 			card.Context = positiveCatalogInt(model.TopProvider.ContextLength)
 		}
@@ -116,6 +121,18 @@ func decodePartnerCatalog(body []byte) ([]partnerModelCard, error) {
 	return cards, nil
 }
 
+// Catalog modalities describe possible input/output combinations, not a
+// guarantee that every provider endpoint serves every combination.
+func catalogModalityPairs(input, output []string) []string {
+	pairs := []string{}
+	for _, from := range input {
+		for _, to := range output {
+			pairs = appendUniqueStrings(pairs, from+"_to_"+to)
+		}
+	}
+	return pairs
+}
+
 func canonicalCatalogJSON(raw json.RawMessage) json.RawMessage {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -130,6 +147,7 @@ func updatePartnerCatalog(old partnerCatalog, cards []partnerModelCard, now time
 	digest := sha256.Sum256(encodeBusinessJSON(cards))
 	revision := hex.EncodeToString(digest[:])
 	old.CheckedAt, old.AttemptedAt = &now, &now
+	old.SchemaVersion = partnerCatalogSchema
 	old.LastRefreshFailed = false
 	if old.Revision == revision {
 		return old
@@ -169,8 +187,11 @@ func (s *Server) loadPartnerCatalog(ctx context.Context) (partnerCatalog, error)
 }
 
 func partnerRefreshDue(catalog partnerCatalog, now time.Time) bool {
-	if catalog.CheckedAt != nil && now.Sub(*catalog.CheckedAt) < partnerCatalogInterval {
+	if catalog.SchemaVersion == partnerCatalogSchema && catalog.CheckedAt != nil && now.Sub(*catalog.CheckedAt) < partnerCatalogInterval {
 		return false
+	}
+	if catalog.SchemaVersion != partnerCatalogSchema && !catalog.LastRefreshFailed {
+		return true
 	}
 	return catalog.AttemptedAt == nil || now.Sub(*catalog.AttemptedAt) >= partnerCatalogRetry
 }
@@ -269,8 +290,15 @@ func (s *Server) servePartnerCatalog(w http.ResponseWriter, r *http.Request, sum
 		"source": "openrouter_public_catalog", "availability_scope": "discovery_only", "currency": "USD",
 		"model_count": len(catalog.Data), "revision": catalog.Revision, "previous_revision": catalog.PreviousRevision,
 		"checked_at": catalog.CheckedAt, "changed_at": catalog.ChangedAt, "attempted_at": catalog.AttemptedAt,
-		"last_refresh_failed": catalog.LastRefreshFailed, "stale": catalog.CheckedAt == nil || now.Sub(*catalog.CheckedAt) >= partnerCatalogInterval,
+		"last_refresh_failed": catalog.LastRefreshFailed, "stale": catalog.SchemaVersion != partnerCatalogSchema || catalog.CheckedAt == nil || now.Sub(*catalog.CheckedAt) >= partnerCatalogInterval,
+		"schema_version": catalog.SchemaVersion, "refresh_interval_hours": int(partnerCatalogInterval / time.Hour),
 		"changes": catalog.Changes,
+	}
+	if catalog.CheckedAt != nil {
+		response["next_check_at"] = catalog.CheckedAt.Add(partnerCatalogInterval)
+	}
+	if catalog.LastRefreshFailed && catalog.AttemptedAt != nil {
+		response["next_check_at"] = catalog.AttemptedAt.Add(partnerCatalogRetry)
 	}
 	if !summary {
 		response["data"] = catalog.Data

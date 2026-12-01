@@ -218,6 +218,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 type responseStateWriter struct {
 	http.ResponseWriter
 	wroteHeader bool
+	status      int
 }
 
 func (w *responseStateWriter) WriteHeader(status int) {
@@ -225,6 +226,7 @@ func (w *responseStateWriter) WriteHeader(status int) {
 		return
 	}
 	w.wroteHeader = true
+	w.status = status
 	w.ResponseWriter.WriteHeader(status)
 }
 

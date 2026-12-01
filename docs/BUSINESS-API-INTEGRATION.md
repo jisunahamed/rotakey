@@ -147,7 +147,11 @@ models may differ due to workspace policies or provider availability. After
 provisioning a user, continue using `GET /v1/models` with
 `X-Rotakey-User-Id` to validate access for that user.
 
-Rotakey checks the catalog about every 24 hours. Poll
+Each card also includes `modality_pairs` for discovery and `upstream_metadata`
+for the full public OpenRouter catalog record. Consult the endpoint's available
+capabilities before using a particular input/output combination.
+
+Rotakey checks the catalog about every six hours. Poll
 `GET /v1/catalog/status` with the same business token. When `revision` changes,
 download `/v1/catalog/models` and replace the old catalog atomically. Compare
 `checked_at` (last successful check) with `changed_at` (last content change).
@@ -157,6 +161,11 @@ snapshot. A failed refresh retains the last good catalog with status fields
 `last_refresh_failed`, `stale` and `attempted_at`. The Business Connection
 page displays the counts and update state. Keep the Business API token on the
 backend and publish only the card data through Torve's own site.
+
+Business inference appears in the main Rotakey **Requests** view under
+`Business · <name>`. Enabling the global request body capture setting also
+saves encrypted Business model request and response bodies, including streamed
+responses. Key provisioning and Business management calls are outside this capture.
 
 See the [Torve model catalog API guide](TORVE-MODEL-CATALOG.md) for the standalone
 endpoint reference and a backend sync example.

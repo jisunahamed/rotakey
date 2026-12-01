@@ -64,6 +64,40 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		businessNotFound(w)
 		return
 	}
+	if route.Mode != "inference" && route.Mode != "metadata" {
+		s.dispatchBusinessInference(w, r, b, route, path, nil)
+		return
+	}
+	// The authenticated Business API exposes management secrets on separate
+	// routes. Only wrap model requests in the shared body-capture pipeline.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := requestIDFromContext(r.Context())
+		protocol := "openai"
+		if strings.HasPrefix(path, "/v1/messages") {
+			protocol = "anthropic"
+		}
+		log := logInput{
+			RequestID: id, Started: time.Now(), Endpoint: strings.TrimPrefix(path, "/v1/"),
+			PublicProtocol: protocol, UpstreamProtocol: protocol,
+			Route: routeRuntime{Provider: Provider{Name: "Business · " + b.Name, BaseURL: "https://openrouter.ai/api/v1"}},
+		}
+		state := &responseStateWriter{ResponseWriter: w}
+		s.beginActiveRequest(id, log.Endpoint, log.Started)
+		s.updateActiveRequest(id, func(active *RequestLog) {
+			active.ProviderName, active.PublicProtocol, active.UpstreamProtocol = log.Route.Provider.Name, protocol, protocol
+		})
+		defer s.activeRequests.Delete(id)
+		s.dispatchBusinessInference(state, r, b, route, path, &log)
+		log.StatusCode = state.status
+		if r.Context().Err() != nil && !state.wroteHeader {
+			log.StatusCode, log.ErrorCode = 499, "cancelled"
+		}
+		s.storeRequestLog(r.Context(), log)
+	})
+	s.captureRequest(handler).ServeHTTP(w, r)
+}
+
+func (s *Server) dispatchBusinessInference(w http.ResponseWriter, r *http.Request, b businessProfile, route businessInferenceRoute, path string, log *logInput) {
 	external := r.Header.Get("X-Rotakey-User-Id")
 	if !validBusinessExternalID(external) {
 		businessError(w, r, 400, "user_id_required", "Send a valid X-Rotakey-User-Id.")
@@ -73,6 +107,9 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 	if e != nil || key.Status != "active" || (key.Expires != nil && !key.Expires.After(time.Now())) {
 		businessError(w, r, 403, "user_key_unavailable", "The user does not have an active inference key.")
 		return
+	}
+	if log != nil {
+		log.Credential.Label = key.ExternalID
 	}
 	query := url.Values{}
 	for _, field := range []string{"output_modalities", "input_modalities", "supported_parameters", "endpoints", "limit", "offset", "cursor", "after", "before", "purpose", "index"} {
@@ -126,6 +163,14 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			body = bytes.NewReader(raw)
+			if strings.HasPrefix(media, "multipart/form-data") && path == "/v1/audio/transcriptions" {
+				if data, err := audioPayload(raw, media); err == nil {
+					model, _ = data["model"].(string)
+					if log != nil {
+						log.Route.Model.PublicAlias = model
+					}
+				}
+			}
 			if len(raw) > 0 && !strings.HasPrefix(media, "multipart/form-data") {
 				data, e := decodeJSONMap(raw)
 				if e != nil || data == nil || !validBusinessWorkspaceInput(data, b.Workspace) {
@@ -133,6 +178,9 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 					return
 				}
 				model, _ = data["model"].(string)
+				if log != nil {
+					log.Route.Model.PublicAlias = model
+				}
 				if !s.businessReferencesOwned(r.Context(), b.ID, key, data) {
 					businessError(w, r, 404, "resource_not_found", "A referenced resource is unavailable for this user and key.")
 					return
@@ -146,8 +194,20 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
+	id := requestIDFromContext(r.Context())
+	if route.Mode == "metadata" {
+		s.updateActiveRequest(id, func(active *RequestLog) {
+			active.ModelAlias, active.CredentialLabel = model, key.ExternalID
+			active.State, active.Running = "running", true
+		})
+	}
 	if route.Mode == "inference" {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		queuedAt := time.Now()
+		s.updateActiveRequest(id, func(active *RequestLog) {
+			active.ModelAlias, active.CredentialLabel = model, key.ExternalID
+			active.QueuedAt, active.WaitReason = &queuedAt, "business_admission"
+		})
 		admission, release, e := s.enterBusinessAdmission(ctx, b, key)
 		if e != nil {
 			if ctx.Err() == nil {
@@ -157,6 +217,11 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		}
 		defer release()
 		ctx = admission
+		s.updateActiveRequest(id, func(active *RequestLog) {
+			active.QueueWaitMS = time.Since(queuedAt).Milliseconds()
+			active.QueuedAt, active.WaitReason = nil, ""
+			active.State, active.Running = "running", true
+		})
 	}
 	timeout := 2 * time.Minute
 	if route.Mode == "inference" {
@@ -170,13 +235,21 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	forwardBusinessInferenceHeaders(upstream.Header, r.Header)
-	id := requestIDFromContext(r.Context())
 	if route.Mode == "inference" && !s.startBusinessUsage(ctx, id, b, key, path, model) {
 		businessError(w, r, 503, "usage_unavailable", "Request accounting is unavailable.")
 		return
 	}
 	response, e := s.businessHTTPClient().Do(upstream)
 	if e != nil {
+		if r.Context().Err() != nil {
+			if route.Mode == "inference" {
+				s.finishBusinessUsage(r.Context(), id, 499, nil, false)
+			}
+			return
+		}
+		if log != nil {
+			log.ErrorCode, log.ErrorMessage = "submission_unknown", "Upstream interrupted the request before headers."
+		}
 		if route.Mode == "inference" {
 			s.finishBusinessUsage(r.Context(), id, 502, nil, false)
 		}
@@ -184,7 +257,7 @@ func (s *Server) handleBusinessInference(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer response.Body.Close()
-	s.relayBusinessResponse(w, r, b, key, route, path, id, response)
+	s.relayBusinessResponse(w, r, b, key, route, path, id, response, log)
 }
 
 func businessLimit(value, fallback int64) int64 {
@@ -339,7 +412,7 @@ func (s *Server) businessCatalog(w http.ResponseWriter, r *http.Request, key bus
 	businessNotFound(w)
 }
 
-func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b businessProfile, k businessUserKey, route businessInferenceRoute, path, id string, response *http.Response) {
+func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b businessProfile, k businessUserKey, route businessInferenceRoute, path, id string, response *http.Response, log *logInput) {
 	usage := route.Mode == "inference"
 	streaming := strings.Contains(response.Header.Get("Content-Type"), "text/event-stream")
 	observer := newOpenRouterObserver(streaming, 2<<20)
@@ -369,6 +442,18 @@ func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b
 	}
 	e := relaySuccessfulStream(w, source, capture)
 	observer.finish()
+	if log != nil {
+		log.InputTokens, log.OutputTokens = reportedUsageTokens(observer.usage)
+		log.UpstreamRequestID = observer.generation
+		switch {
+		case e != nil && r.Context().Err() != nil:
+			log.ErrorCode = "cancelled"
+		case e != nil:
+			log.ErrorCode = "response_interrupted"
+		case response.StatusCode >= 400 || observer.streamError:
+			log.ErrorCode = "upstream_error"
+		}
+	}
 	if kind != "" && response.StatusCode/100 == 2 {
 		s.saveBusinessResource(r.Context(), b.ID, k, kind, id, observer)
 	}

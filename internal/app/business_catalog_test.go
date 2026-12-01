@@ -7,7 +7,7 @@ import (
 )
 
 func TestPartnerCatalogTracksChangesAndMissingFacts(t *testing.T) {
-	first := []byte(`{"data":[{"id":"v/vision","context_length":1000000,"architecture":{"input_modalities":["text","image"]},"supported_parameters":["tools"],"pricing":{"prompt":"0.000001"}},{"id":"v/unknown"}]}`)
+	first := []byte(`{"data":[{"id":"v/vision","context_length":1000000,"architecture":{"input_modalities":["text","image"],"output_modalities":["text","image"]},"default_parameters":{"temperature":0.6},"supported_parameters":["tools"],"pricing":{"prompt":"0.000001"}},{"id":"v/unknown"}]}`)
 	cards, err := decodePartnerCatalog(first)
 	if err != nil {
 		t.Fatal(err)
@@ -19,8 +19,20 @@ func TestPartnerCatalogTracksChangesAndMissingFacts(t *testing.T) {
 	if card.Vision == nil || !*card.Vision || card.Tools == nil || !*card.Tools || card.Context == nil || *card.Context != 1000000 {
 		t.Fatalf("lost capabilities: %+v", card)
 	}
+	if strings.Join(card.Tasks, ",") != "text_to_text,text_to_image,image_to_text,image_to_image" ||
+		!strings.Contains(string(card.Metadata), `"default_parameters":{"temperature":0.6}`) {
+		t.Fatalf("lost modality or upstream metadata: %+v", card)
+	}
 	now := time.Now().UTC()
 	initial := updatePartnerCatalog(partnerCatalog{}, cards, now)
+	if partnerRefreshDue(initial, now.Add(6*time.Hour-time.Second)) || !partnerRefreshDue(initial, now.Add(6*time.Hour)) {
+		t.Fatal("catalog must refresh after six hours")
+	}
+	legacy := initial
+	legacy.SchemaVersion = 0
+	if !partnerRefreshDue(legacy, now) {
+		t.Fatal("legacy snapshots must refresh after deploy")
+	}
 	checked := updatePartnerCatalog(initial, cards, now.Add(time.Hour))
 	if checked.Revision != initial.Revision || !checked.ChangedAt.Equal(now) || !checked.CheckedAt.Equal(now.Add(time.Hour)) {
 		t.Fatal("check with no changes changed the revision or change date")
