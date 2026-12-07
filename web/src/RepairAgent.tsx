@@ -224,7 +224,7 @@ export function RepairAgentSettings({ providers }: { providers: Provider[] }) {
               <summary><ChevronDown size={16} aria-hidden="true" /> Advanced limits</summary>
               <p>These limits control repair cost and delay. The defaults suit most installations.</p>
               <div className="repair-limit-grid">
-                <label><span><b>Daily diagnosis budget</b><small>Maximum tokens used to investigate errors each UTC day.</small></span><div><input type="number" required min={1} max={100000000} value={policy.daily_tokens} onChange={(event) => setPolicy({ ...policy, daily_tokens: Number(event.target.value) })} /><code>tokens</code></div></label>
+                <label><span><b>Daily diagnosis budget</b><small>Enter 0 for unlimited diagnosis tokens.</small></span><div><input type="number" required min={0} max={100000000} value={policy.daily_tokens} onChange={(event) => setPolicy({ ...policy, daily_tokens: Number(event.target.value) })} /><code>tokens</code></div></label>
                 <label><span><b>Time per request</b><small>Maximum extra diagnosis time before normal fallback continues.</small></span><div><input type="number" required min={1} max={10} value={policy.diagnosis_seconds} onChange={(event) => setPolicy({ ...policy, diagnosis_seconds: Number(event.target.value) })} /><code>seconds</code></div></label>
                 <label><span><b>Diagnosis answer size</b><small>Maximum tokens the repair model may return per diagnosis.</small></span><div><input type="number" required min={128} max={2048} value={policy.output_tokens} onChange={(event) => setPolicy({ ...policy, output_tokens: Number(event.target.value) })} /><code>tokens</code></div></label>
               </div>

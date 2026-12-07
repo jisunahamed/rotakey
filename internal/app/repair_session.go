@@ -229,7 +229,10 @@ func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, 
 	if !rs.enabled(route) || outcome.Done || outcome.Compatibility || rs.tests >= 3 || ctx.Err() != nil {
 		return false
 	}
-	proposal, known := tokenConstraintRepair(incident.Error, plan.Payload)
+	proposal, known := fixedParameterRepair(incident.Error, plan.Payload)
+	if !known {
+		proposal, known = tokenConstraintRepair(incident.Error, plan.Payload)
+	}
 	if !known {
 		proposal, known = contextConstraintRepair(incident.Error, plan.Payload, route)
 	}
@@ -379,6 +382,9 @@ func (rs *repairSession) execute(ctx context.Context, candidate *routeCandidate,
 	case "set_route_enabled":
 		var enabled bool
 		_ = json.Unmarshal(p.Value, &enabled)
+		if !enabled && candidate.Route.Model.ID == rs.policy.ModelID {
+			return "rejected", "The active diagnosis route must remain available"
+		}
 		if enabled == candidate.Route.Model.Enabled {
 			return "rejected", "Route state is unchanged"
 		}

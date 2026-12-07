@@ -12,6 +12,8 @@ The agent administers request compatibility, route settings and published connec
 
 Default limits: two synchronous diagnosis rounds, three repair tests, at most twelve synchronous upstream calls including diagnosis and credential checks, ten seconds of total synchronous diagnosis, 2,048 output tokens per diagnosis and 100,000 diagnosis tokens per UTC day. The caller's existing overall deadline remains authoritative. Concurrent diagnoses share a short-lived proposal cache and atomic daily budget reservation. Uncertain model usage keeps its conservative reservation charged.
 
+Set the daily diagnosis budget to 0 to keep usage tracking with no daily token ceiling. Provider rate and context limits and the per-request retry limits still apply.
+
 ## Published operations
 
 | Tool | Behavior |
@@ -26,11 +28,13 @@ Default limits: two synchronous diagnosis rounds, three repair tests, at most tw
 | `refresh_connection` | Close idle connections and rebuild the provider HTTP client. |
 | `set_route_enabled` | Schedule an outage route's state change after the request, with an optimistic version check; cancel if that route recovered. |
 
-Auto repair permits only the first three operations. Full administration permits all published operations. Custom explicitly selects tools. The current runtime has no host lifecycle adapter, so process reload/restart is reported as unsupported; no shell-based substitute is provided. Settings already take effect without a process restart.
+Auto repair permits parameter changes, context compaction and endpoint switching. Full administration permits all published operations. Custom explicitly selects tools. The current runtime has no host lifecycle adapter, so process reload/restart is reported as unsupported; no shell-based substitute is provided. Settings already take effect without a process restart.
 
 ## Evidence and verification
 
 Diagnosis receives request shape and numeric generation options, bounded error text, provider/model identifiers and capability metadata. It does not receive conversation content, images, tool descriptions, raw credentials, or provider headers. Provider errors are untrusted evidence. Only structured, allowlisted proposals pass to the executor.
+
+An explicit fixed sampling parameter rejection can be repaired directly. Diagnosis routes with advertised tool support can return a single native `propose_repair` call. The same permission, validation and verification rules apply to its arguments and to JSON text proposals.
 
 The original request is deep-copied before adaptation. New payload rules are scoped by route, wire endpoint and configuration version. They are saved only after a valid non-streaming answer or tool call, expire after 24 hours, and match the original parameter value so a fix for `max_tokens: 1` cannot lower a later caller's larger limit. Failed learned repairs are invalidated. Stream output is never restarted after it has been committed, and streaming success does not establish a reusable payload rule.
 

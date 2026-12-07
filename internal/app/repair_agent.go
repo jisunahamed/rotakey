@@ -53,7 +53,7 @@ func repairEvidence(plan upstreamPlan, route routeRuntime, message string, statu
 // Reserve a conservative input + maximum output allowance atomically. On any
 // uncertain failure the reservation stays charged, so concurrent agents cannot
 // overspend by timing out. The key expires after the UTC accounting day.
-const reserveRepairTokens = `local n=tonumber(redis.call('GET',KEYS[1]) or '0'); local cost=tonumber(ARGV[1]); if n+cost>tonumber(ARGV[2]) then return 0 end; redis.call('INCRBY',KEYS[1],cost); redis.call('EXPIRE',KEYS[1],172800); return 1`
+const reserveRepairTokens = `local n=tonumber(redis.call('GET',KEYS[1]) or '0'); local cost=tonumber(ARGV[1]); local cap=tonumber(ARGV[2]); if cap>0 and n+cost>cap then return 0 end; redis.call('INCRBY',KEYS[1],cost); redis.call('EXPIRE',KEYS[1],172800); return 1`
 
 func (s *Server) diagnoseRepair(ctx context.Context, p RepairPolicy, evidence []byte) (RepairProposal, int64, error) {
 	if s.redis == nil || s.db == nil {
@@ -66,6 +66,20 @@ func (s *Server) diagnoseRepair(ctx context.Context, p RepairPolicy, evidence []
 	// The ordinary plan builder handles the selected connection's wire format;
 	// dispatch itself is deliberately not called, preventing recursive repair.
 	payload := map[string]any{"model": route.Model.PublicAlias, "max_tokens": p.OutputTokens, "messages": []any{map[string]any{"role": "system", "content": repairSystemPrompt}, map[string]any{"role": "user", "content": string(evidence)}}}
+	if capabilityState(route.Model.CapabilityProfile["tools"]) == "supported" {
+		payload["messages"].([]any)[0].(map[string]any)["content"] = strings.Replace(repairSystemPrompt, "Return only one JSON RepairProposal", "Call propose_repair once with a RepairProposal", 1)
+		payload["tools"] = []any{map[string]any{"type": "function", "function": map[string]any{
+			"name": "propose_repair", "description": "Return a single repair proposal for the executor to validate and test.",
+			"parameters": map[string]any{"type": "object", "additionalProperties": false,
+				"required": []string{"diagnosis", "action", "expected_result"}, "properties": map[string]any{
+					"diagnosis":       map[string]string{"type": "string"},
+					"action":          map[string]any{"type": "string", "enum": append([]string{"none"}, repairTools...)},
+					"parameter":       map[string]string{"type": "string"},
+					"value":           map[string]any{"type": []string{"number", "boolean", "string", "null"}},
+					"expected_result": map[string]string{"type": "string"},
+				}},
+		}}}
+	}
 	raw, _ := json.Marshal(payload)
 	req := dispatchRequest{PublicMode: messageModeChat, Public: payload, Raw: raw}
 	plan, err := s.buildPlan(ctx, req, route, dispatchState{})
@@ -83,8 +97,11 @@ func (s *Server) diagnoseRepair(ctx context.Context, p RepairPolicy, evidence []
 	reserve := int64(len(plan.Encoded) + p.OutputTokens + 256)
 	key := "repair:tokens:" + time.Now().UTC().Format("2006-01-02")
 	allowed, err := s.redis.Eval(ctx, reserveRepairTokens, []string{key}, reserve, p.DailyTokens).Int()
-	if err != nil || allowed != 1 {
-		return RepairProposal{}, 0, errors.New("Daily repair token budget exhausted or unavailable")
+	if err != nil {
+		return RepairProposal{}, 0, errors.New("Repair usage tracking unavailable")
+	}
+	if allowed != 1 {
+		return RepairProposal{}, 0, errors.New("Daily repair token budget exhausted")
 	}
 	credentials, err := s.loadCredentials(ctx, route.Provider.ID, route.Model.ID)
 	if err != nil {
@@ -135,7 +152,10 @@ func (s *Server) diagnoseRepair(ctx context.Context, p RepairPolicy, evidence []
 	if json.Unmarshal(body, &decoded) != nil {
 		return RepairProposal{}, usage, errors.New("Repair response is not JSON")
 	}
-	text := repairResponseText(decoded)
+	text, toolResponse := repairToolArguments(decoded)
+	if !toolResponse {
+		text = repairResponseText(decoded)
+	}
 	var proposal RepairProposal
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -148,6 +168,52 @@ func (s *Server) diagnoseRepair(ctx context.Context, p RepairPolicy, evidence []
 	}
 	proposal.MatchValue = nil // Conditions are computed by the executor, not the model.
 	return proposal, usage, nil
+}
+
+// Decode a single proposal across the Chat, Responses and Messages wires.
+func repairToolArguments(body map[string]any) (string, bool) {
+	var argument string
+	count := 0
+	add := func(name any, input any) {
+		count++
+		if name == "propose_repair" {
+			switch value := input.(type) {
+			case string:
+				argument = value
+			case map[string]any:
+				raw, _ := json.Marshal(value)
+				argument = string(raw)
+			}
+		}
+	}
+	if choices, ok := body["choices"].([]any); ok && len(choices) > 0 {
+		choice, _ := choices[0].(map[string]any)
+		message, _ := choice["message"].(map[string]any)
+		calls, _ := message["tool_calls"].([]any)
+		for _, call := range calls {
+			item, _ := call.(map[string]any)
+			function, _ := item["function"].(map[string]any)
+			add(function["name"], function["arguments"])
+		}
+	}
+	content, _ := body["content"].([]any)
+	for _, part := range content {
+		item, _ := part.(map[string]any)
+		if item["type"] == "tool_use" {
+			add(item["name"], item["input"])
+		}
+	}
+	output, _ := body["output"].([]any)
+	for _, part := range output {
+		item, _ := part.(map[string]any)
+		if item["type"] == "function_call" {
+			add(item["name"], item["arguments"])
+		}
+	}
+	if count != 1 {
+		return "", count > 0
+	}
+	return argument, true
 }
 
 func repairResponseText(body map[string]any) string {

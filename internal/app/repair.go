@@ -43,7 +43,7 @@ func (p RepairPolicy) permits(action string) bool {
 }
 
 func (p RepairPolicy) validate() error {
-	if !slices.Contains([]string{"observe", "auto", "full", "custom"}, p.Mode) || p.DailyTokens < 1 || p.DailyTokens > 100000000 || p.DiagnosisSeconds < 1 || p.DiagnosisSeconds > 10 || p.OutputTokens < 128 || p.OutputTokens > 2048 {
+	if !slices.Contains([]string{"observe", "auto", "full", "custom"}, p.Mode) || p.DailyTokens < 0 || p.DailyTokens > 100000000 || p.DiagnosisSeconds < 1 || p.DiagnosisSeconds > 10 || p.OutputTokens < 128 || p.OutputTokens > 2048 {
 		return errors.New("Invalid repair mode or budget")
 	}
 	if p.Enabled && p.ModelID == "" {
@@ -350,6 +350,24 @@ func compactConversation(payload map[string]any, target int64) bool {
 	}
 	payload[field] = items
 	return false
+}
+
+var fixedRepairParameter = regexp.MustCompile("(?i)[`'\"\\s]*(\\btop_p|\\btemperature|\\bfrequency_penalty|\\bpresence_penalty)[`'\"]?\\s+(?:is\\s+)?(?:fixed at|must be set to|must equal)\\s+(-?[0-9]+(?:\\.[0-9]+)?)(?:[.;,\\s]|$)")
+
+func fixedParameterRepair(message string, payload map[string]any) (RepairProposal, bool) {
+	match := fixedRepairParameter.FindStringSubmatch(message)
+	if len(match) == 0 {
+		return RepairProposal{}, false
+	}
+	field := strings.ToLower(match[1])
+	raw, _ := json.Marshal(payload[field])
+	current, currentErr := strconv.ParseFloat(string(raw), 64)
+	target, targetErr := strconv.ParseFloat(match[2], 64)
+	if currentErr != nil || targetErr != nil || current == target {
+		return RepairProposal{}, false
+	}
+	p := RepairProposal{Diagnosis: "Provider requires a fixed generation parameter.", Action: "set_parameter", Parameter: field, Value: json.RawMessage(match[2]), ExpectedResult: "Provider accepts the published parameter value."}
+	return p, validateRepairProposal(p, payload) == nil
 }
 
 var tokenConstraintPattern = regexp.MustCompile(`(?i)\b(max_tokens|max_completion_tokens|max_output_tokens)\b.{0,35}?(greater than or equal to|greater than|at least|less than or equal to|less than|at most|>=|<=)\s*([0-9]+)\b`)

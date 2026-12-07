@@ -14,6 +14,34 @@ import (
 	"time"
 )
 
+func TestRepairFixedTopP(t *testing.T) {
+	message := "Validation: `top_p` is fixed at 0.95 for this model; received 1."
+	payload := map[string]any{"top_p": 1.0, "tools": []any{"lookup"}}
+	p, ok := fixedParameterRepair(message, payload)
+	if !ok || p.Parameter != "top_p" || string(p.Value) != "0.95" || !applyRepairProposal(payload, p) || payload["top_p"] != 0.95 {
+		t.Fatalf("fixed parameter not repaired: %+v, %v", p, payload)
+	}
+	if _, ok = fixedParameterRepair(message, payload); ok || len(payload["tools"].([]any)) != 1 {
+		t.Fatal("repair retried an unchanged setting or removed tools")
+	}
+}
+
+func TestRepairParsesNativeProposalTools(t *testing.T) {
+	for _, wire := range []string{
+		`{"choices":[{"message":{"tool_calls":[{"function":{"name":"propose_repair","arguments":"{\"action\":\"none\"}"}}]}}]}`,
+		`{"output":[{"type":"function_call","name":"propose_repair","arguments":"{\"action\":\"none\"}"}]}`,
+		`{"content":[{"type":"tool_use","name":"propose_repair","input":{"action":"none"}}]}`,
+	} {
+		var reply map[string]any
+		if err := json.Unmarshal([]byte(wire), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if args, ok := repairToolArguments(reply); !ok || args != `{"action":"none"}` {
+			t.Fatalf("unrecognized tool response: %s", wire)
+		}
+	}
+}
+
 func TestRepairTokenConstraints(t *testing.T) {
 	cases := []struct {
 		message string
@@ -277,6 +305,9 @@ func TestRedisRepairBudgetAtomic(t *testing.T) {
 	group.Wait()
 	if allowed.Load() != 10 {
 		t.Fatalf("budget allowed %d", allowed.Load())
+	}
+	if n, err := client.Eval(context.Background(), reserveRepairTokens, []string{key}, 100, 0).Int(); err != nil || n != 1 {
+		t.Fatalf("unlimited token reservation returned %d, %v", n, err)
 	}
 }
 
