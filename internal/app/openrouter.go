@@ -107,6 +107,7 @@ func (s *Server) openRouterPlan(ctx context.Context, req dispatchRequest, route 
 			return upstreamPlan{}, err
 		}
 	}
+	normalizeToolSchemas(payload)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return upstreamPlan{}, err

@@ -2,9 +2,9 @@ package app
 
 import "strconv"
 
-// Some clients serialize JSON Schema size constraints as strings. NVIDIA's
-// Kimi tool parser rejects those schemas with an otherwise generic HTTP 400.
-func normalizeKimiToolSchemas(payload map[string]any) {
+// Some clients serialize JSON Schema size constraints as strings. Normalize
+// them regardless of which provider or text protocol receives the tools.
+func normalizeToolSchemas(payload map[string]any) {
 	tools, ok := cloneRequestValue(payload["tools"]).([]any)
 	if !ok {
 		return
@@ -13,6 +13,8 @@ func normalizeKimiToolSchemas(payload map[string]any) {
 		tool, _ := item.(map[string]any)
 		function, _ := tool["function"].(map[string]any)
 		normalizeSchemaSizes(function["parameters"])
+		normalizeSchemaSizes(tool["parameters"])
+		normalizeSchemaSizes(tool["input_schema"])
 	}
 	payload["tools"] = tools
 }

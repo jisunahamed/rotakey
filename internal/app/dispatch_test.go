@@ -39,10 +39,11 @@ func TestKimiNVIDIASamplingCompatibility(t *testing.T) {
 		!strings.Contains(wire, `"minLength":1`) || !strings.Contains(wire, `"default":"1"`) {
 		t.Fatalf("unexpected Kimi tool schema: %s", wire)
 	}
-	route.Provider.BaseURL = "https://other.example/v1"
+	route.Provider.BaseURL = "https://api.deepseek.com/v1"
+	route.Model.UpstreamModel = "deepseek-v4-1-flash"
 	plan, err = server.buildPlan(context.Background(), request, route, dispatchState{})
-	if err != nil || plan.Payload["top_p"] != json.Number("1") || !strings.Contains(string(plan.Encoded), `"maxItems":"12"`) {
-		t.Fatalf("other provider should keep its own sampling options: %v, %v", plan.Payload, err)
+	if err != nil || plan.Payload["top_p"] != json.Number("1") || !strings.Contains(string(plan.Encoded), `"maxItems":12`) {
+		t.Fatalf("DeepSeek plan should normalize the schema and preserve sampling options: %v, %v", plan.Payload, err)
 	}
 }
 

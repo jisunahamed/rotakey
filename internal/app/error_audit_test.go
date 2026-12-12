@@ -79,12 +79,12 @@ func TestStreamHeadersArriveBeforeFirstUpstreamData(t *testing.T) {
 
 func TestCancelledRequestsNeverStartRepairDiagnosis(t *testing.T) {
 	rs := &repairSession{}
-	if rs.handle(context.Background(), nil, upstreamPlan{}, &attemptOutcome{ErrorCode: "cancelled"}, nil) {
+	if rs.handle(context.Background(), nil, upstreamPlan{}, &attemptOutcome{ErrorCode: "cancelled"}, nil, true) {
 		t.Fatal("cancelled call triggered repair")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if rs.handle(ctx, nil, upstreamPlan{}, &attemptOutcome{Status: 502}, nil) {
+	if rs.handle(ctx, nil, upstreamPlan{}, &attemptOutcome{Status: 502}, nil, true) {
 		t.Fatal("disconnected call triggered repair")
 	}
 }
@@ -93,7 +93,7 @@ func TestProviderTemplateFailureDoesNotBuyRepairDiagnosis(t *testing.T) {
 	rs := &repairSession{policy: RepairPolicy{Enabled: true}, incidents: map[string]*RepairIncident{}, backgroundEvidence: map[string][]byte{}}
 	candidate := routeCandidate{Route: routeRuntime{Model: ModelRoute{ID: "model"}}}
 	outcome := &attemptOutcome{Status: 500, ErrorCode: "upstream_error", ErrorMessage: "Failed to apply prompt template", Record: AttemptRecord{Error: "upstream_error", ErrorMessage: "Failed to apply prompt template"}}
-	if rs.handle(context.Background(), &candidate, upstreamPlan{Path: "/chat/completions"}, outcome, nil) || len(rs.backgroundEvidence) != 0 || len(rs.incidents) != 1 {
+	if rs.handle(context.Background(), &candidate, upstreamPlan{Path: "/chat/completions"}, outcome, nil, true) || len(rs.backgroundEvidence) != 0 || len(rs.incidents) != 1 {
 		t.Fatal("unrepairable provider configuration triggered diagnosis")
 	}
 	for _, incident := range rs.incidents {
@@ -254,8 +254,8 @@ func TestRepeatedFailureBudgetScopesPayloadAndRoute(t *testing.T) {
 func TestProviderCapacityDoesNotBuyDiagnosis(t *testing.T) {
 	rs := &repairSession{policy: RepairPolicy{Enabled: true}, incidents: map[string]*RepairIncident{}, backgroundEvidence: map[string][]byte{}}
 	candidate := routeCandidate{Route: routeRuntime{Model: ModelRoute{ID: "route"}}}
-	outcome := &attemptOutcome{Done: true, Status: 200, ErrorCode: "upstream_stream_error", ErrorMessage: "Concurrency limit exceeded for user, please retry later", Record: AttemptRecord{Error: "upstream_stream_error"}}
-	if rs.handle(context.Background(), &candidate, upstreamPlan{}, outcome, nil) || len(rs.backgroundEvidence) != 0 {
+	outcome := &attemptOutcome{Done: true, Status: 200, ErrorCode: "upstream_stream_error", ErrorMessage: publicStreamErrorMessage, Record: AttemptRecord{Error: "upstream_stream_error", ErrorMessage: "Concurrency limit exceeded for user, please retry later"}}
+	if rs.handle(context.Background(), &candidate, upstreamPlan{}, outcome, nil, true) || len(rs.backgroundEvidence) != 0 {
 		t.Fatal("capacity rejection bought a diagnosis or replay")
 	}
 	for _, incident := range rs.incidents {
@@ -278,14 +278,15 @@ func TestIntegrationStreamCapacityBackoffPreservesResponse(t *testing.T) {
 		fmt.Fprint(w, queueAnswer)
 	})
 	rec := call(context.Background(), true)
-	if rec.Code != 200 || rec.Body.String() != body || calls.Load() != 1 {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), publicStreamErrorMessage) ||
+		strings.Contains(rec.Body.String(), "Concurrency limit exceeded") || calls.Load() != 1 {
 		t.Fatalf("started provider response replayed or changed: HTTP %d calls=%d body=%s", rec.Code, calls.Load(), rec.Body.String())
 	}
 	if ttl := s.redis.PTTL(context.Background(), providerBackoffKey(id)).Val(); ttl <= 0 {
 		t.Fatal("stream capacity did not set provider backpressure")
 	}
 	var delivered int64
-	if err := s.db.QueryRow(context.Background(), `SELECT (attempts->0->>'response_bytes')::bigint FROM request_logs WHERE model_alias=$1`, id+"m").Scan(&delivered); err != nil || delivered != int64(len(body)) {
+	if err := s.db.QueryRow(context.Background(), `SELECT (attempts->0->>'response_bytes')::bigint FROM request_logs WHERE model_alias=$1`, id+"m").Scan(&delivered); err != nil || delivered != int64(rec.Body.Len()) {
 		t.Fatalf("missing actual forwarded byte evidence: %d %v", delivered, err)
 	}
 	started := time.Now()

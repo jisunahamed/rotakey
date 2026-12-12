@@ -442,7 +442,7 @@ func (s *Server) servePooled(
 			return s.runAttempt(w, r, req, candidate, plan, client, attemptCtx, reserved, compatibilityRetriesRemaining > 0 && recovery.tests < 3)
 		}()
 		outcome.Record.ResponseComplete = outcome.ResponseComplete
-		if !outcome.ResponseComplete && (outcome.ErrorCode != "" || r.Context().Err() != nil || timedOut) {
+		if outcome.ErrorCode != "" || (!outcome.ResponseComplete && (r.Context().Err() != nil || timedOut)) {
 			outcome.Record.FailurePhase = "upstream_body"
 			if outcome.Record.StatusCode == 0 {
 				outcome.Record.FailurePhase = "before_upstream_headers"
@@ -471,6 +471,7 @@ func (s *Server) servePooled(
 		}
 		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
 		if isKimi && forcedCredential == "" && canRetryKimiUpstream(outcome) && time.Now().Before(kimiDeadline) {
+			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
 			kimiRetryProvider = candidate.Route.Provider.ID
 			for _, other := range candidates {
 				if other.Credential.ID == candidate.Credential.ID {
@@ -485,6 +486,7 @@ func (s *Server) servePooled(
 		}
 		if !isKimi && !outcome.Done && !queueEnded &&
 			(outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
+			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
 			// Capacity waits do not spend the failure retry budget, but outbound
 			// calls still belong in the audit trail. Bound metadata during long waits.
 			if len(attempts) < 128 {
@@ -520,8 +522,8 @@ func (s *Server) servePooled(
 			}
 			decisions = append(decisions, RoutingDecision{CredentialID: candidate.Credential.ID, CredentialLabel: candidate.Credential.Label, Reason: "repeated_upstream_failure", Scope: "model", Limit: 2, Used: 2})
 		}
-		if !plan.NativeOpenRouter && !queueEnded &&
-			!configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
+		if recovery.handle(retryContext, &candidate, plan, &outcome, clients,
+			!plan.NativeOpenRouter && !queueEnded && !configuredFailover && !repeatedFailure) {
 			delete(skipped, candidate.key())
 			repairCandidateKey = candidate.key()
 			if credentialID := recovery.selectedCredentials[candidate.Route.Model.ID]; credentialID != "" {

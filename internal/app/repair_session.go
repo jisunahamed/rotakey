@@ -99,8 +99,8 @@ func (rs *repairSession) prepare(route routeRuntime, plan upstreamPlan) upstream
 	return plan
 }
 
-func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, plan upstreamPlan, outcome *attemptOutcome, clients *clientCache) bool {
-	if rs.request.PublicMode == messageModeAudio || outcome.ErrorCode == "cancelled" || ctx.Err() != nil {
+func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, plan upstreamPlan, outcome *attemptOutcome, clients *clientCache, allowReplay bool) bool {
+	if outcome.ErrorCode == "cancelled" || ctx.Err() != nil {
 		return false
 	}
 	if !outcome.Done && outcome.InputTokens+outcome.OutputTokens > 0 && rs.server.db != nil {
@@ -191,23 +191,32 @@ func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, 
 	}
 	outcome.Record.RepairIncidentID = incident.ID
 	incident.Error = outcome.Record.ErrorMessage
+	if incident.Error == "" {
+		incident.Error = outcome.ErrorMessage
+	}
 	if len(incident.Error) > 4000 {
 		incident.Error = incident.Error[:4000]
 	}
-	if credentialIndependentFailure(outcome.Status, outcome.ErrorMessage) {
+	if credentialIndependentFailure(outcome.Status, incident.Error) {
 		// Provider launch flags/templates cannot be repaired with a paid model
 		// diagnosis or another key. Preserve evidence for the provider operator.
 		incident.Status = "provider_configuration_required"
 		return false
 	}
-	if providerConcurrencyMessage(outcome.ErrorMessage) {
+	if providerConcurrencyMessage(incident.Error) || providerQueueSaturated(outcome.Status, incident.Error) ||
+		outcome.ErrorCode == "upstream_queue_timeout" || outcome.Status == http.StatusTooManyRequests {
 		// Capacity is handled by admission/backoff. A paid diagnosis cannot
 		// create capacity, and a started stream must never be replayed.
 		incident.Status = "waiting_for_provider_capacity"
 		return false
 	}
 	if rs.enabled(route) {
-		rs.backgroundEvidence[key] = repairEvidence(plan, route, incident.Error, outcome.Status, nil, repairTools)
+		rs.backgroundEvidence[key] = repairEvidence(plan, route, incident.Error, outcome.Status, nil, rs.diagnosisTools())
+	} else {
+		incident.Attempts = append(incident.Attempts, RepairAttempt{Status: "diagnosis_unavailable", Reason: "Automatic repair is unavailable for this route or request type"})
+	}
+	if !allowReplay {
+		return false
 	}
 	for i := range incident.Attempts {
 		if incident.Attempts[i].Status == "testing" {
@@ -247,16 +256,12 @@ func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, 
 			return false
 		}
 		rs.extraCalls++
-		tools := []string{}
-		for _, tool := range repairTools {
-			if rs.policy.Mode == "observe" || rs.policy.permits(tool) {
-				tools = append(tools, tool)
-			}
-		}
 		started := time.Now()
 		diagnosisCtx, cancel := context.WithTimeout(ctx, remaining)
 		var err error
-		proposal, entry.AgentTokens, err = rs.server.sharedRepairDiagnosis(diagnosisCtx, rs.policy, repairEvidence(plan, route, incident.Error, outcome.Status, incident.Attempts, tools))
+		evidence := repairEvidence(plan, route, incident.Error, outcome.Status, incident.Attempts, rs.diagnosisTools())
+		delete(rs.backgroundEvidence, key)
+		proposal, entry.AgentTokens, err = rs.server.sharedRepairDiagnosis(diagnosisCtx, rs.policy, evidence)
 		cancel()
 		entry.DurationMS = time.Since(started).Milliseconds()
 		rs.diagnosisTime += time.Since(started)
@@ -302,6 +307,16 @@ func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, 
 	}
 	incident.Attempts = append(incident.Attempts, entry)
 	return entry.Status == "testing"
+}
+
+func (rs *repairSession) diagnosisTools() []string {
+	var tools []string
+	for _, tool := range repairTools {
+		if rs.policy.Mode == "observe" || rs.policy.permits(tool) {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
 }
 
 func (rs *repairSession) execute(ctx context.Context, candidate *routeCandidate, plan upstreamPlan, p RepairProposal, clients *clientCache) (string, string) {
@@ -472,10 +487,13 @@ func (rs *repairSession) finish() {
 	// Completed streams and fast deterministic repairs can be diagnosed without
 	// delaying the caller. A bounded worker only proposes; future requests must
 	// still execute and verify the proposal under the then-current permission.
-	if rs.ctx.Err() == nil && rs.rounds == 0 && rs.policy.Enabled && rs.server.repairWorkers != nil {
+	if rs.policy.Enabled {
 		for key, evidence := range rs.backgroundEvidence {
 			incident := rs.incidents[key]
 			if incident == nil {
+				continue
+			}
+			if incident.Status == "verified" || incident.Status == "recovered_elsewhere" {
 				continue
 			}
 			select {
@@ -484,8 +502,9 @@ func (rs *repairSession) finish() {
 				copyIncident.Attempts = append([]RepairAttempt{}, incident.Attempts...)
 				go rs.server.reviewRepairBackground(rs.policy, copyIncident, evidence)
 			default:
+				incident.Attempts = append(incident.Attempts, RepairAttempt{Status: "diagnosis_unavailable", Reason: "All repair workers are busy"})
+				rs.server.storeRepair(ctx, incident)
 			}
-			break
 		}
 	}
 }
@@ -496,6 +515,10 @@ func (s *Server) reviewRepairBackground(policy RepairPolicy, incident RepairInci
 	defer cancel()
 	latest := s.repairPolicy(ctx)
 	if !latest.Enabled || latest.Version != policy.Version {
+		incident.Attempts = append(incident.Attempts, RepairAttempt{Status: "policy_changed", Reason: "Repair policy changed before diagnosis"})
+		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer writeCancel()
+		s.storeRepair(writeCtx, &incident)
 		return
 	}
 	started := time.Now()

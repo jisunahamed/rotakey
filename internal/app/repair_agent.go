@@ -19,6 +19,9 @@ const repairSystemPrompt = `You are Rotakey's senior API and model reliability e
 // Evidence deliberately describes the request shape, not user conversation or
 // arbitrary provider headers. Error text is bounded and credential-redacted.
 func repairEvidence(plan upstreamPlan, route routeRuntime, message string, status int, previous []RepairAttempt, tools []string) []byte {
+	if len(previous) == 0 {
+		previous = nil
+	}
 	shape := map[string]any{}
 	for key, value := range plan.Payload {
 		switch key {

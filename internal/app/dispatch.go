@@ -333,8 +333,8 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 	for _, path := range normalizeInvalidToolArguments(payload) {
 		plan.Replaced[path] = emptyToolArguments
 	}
+	normalizeToolSchemas(payload)
 	if isNVIDIAKimiChat(route, plan.Path) {
-		normalizeKimiToolSchemas(payload)
 		plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload,
 			[]string{"top_p", "frequency_penalty", "presence_penalty", "n"})...)
 		var temperature float64
