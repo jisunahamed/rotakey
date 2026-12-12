@@ -70,3 +70,15 @@ func providerConcurrencyMessage(message string) bool {
 	return strings.Contains(message, "worker local total request limit reached") ||
 		strings.Contains(message, "concurrency limit exceeded for user")
 }
+
+// The upstream router has already rejected admission. Trying more keys at
+// that provider immediately just sends the same request to the same queue.
+func providerQueueSaturated(status int, message string) bool {
+	if status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests {
+		return false
+	}
+	message = strings.ToLower(message)
+	return strings.Contains(message, "router policy class ") &&
+		(strings.Contains(message, " queue max_wait_ms limit reached") ||
+			strings.Contains(message, " queue requests limit reached"))
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -331,6 +332,23 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 	// Chat, Responses and mixed-provider pools all receive valid call history.
 	for _, path := range normalizeInvalidToolArguments(payload) {
 		plan.Replaced[path] = emptyToolArguments
+	}
+	if plan.Path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
+		strings.EqualFold(route.Model.UpstreamModel, "moonshotai/kimi-k3.1-pro") {
+		plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload,
+			[]string{"top_p", "frequency_penalty", "presence_penalty", "n"})...)
+		var temperature float64
+		switch value := payload["temperature"].(type) {
+		case json.Number:
+			temperature, _ = value.Float64()
+		case float64:
+			temperature = value
+		}
+		if temperature < 0 || temperature > 1 {
+			temperature = min(1, max(0, temperature))
+			payload["temperature"] = temperature
+			plan.Replaced["temperature"] = strconv.FormatFloat(temperature, 'f', -1, 64)
+		}
 	}
 
 	// The reply floors, read before the caps are filled so "the caller set no

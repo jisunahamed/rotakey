@@ -348,6 +348,9 @@ func (s *Server) servePooled(
 			return
 		}
 		if selected == nil {
+			if result.ErrorCode == "upstream_queue_saturated" {
+				break
+			}
 			// An out-of-credit pool is not a rate limit: retrying cannot help, so it
 			// is reported as a configuration problem rather than as backpressure.
 			if balanceBlockedEveryCandidate(decisions) {
@@ -453,7 +456,8 @@ func (s *Server) servePooled(
 			outcome.ErrorMessage = "Client disconnected or cancelled before the full response was delivered. Partial output may have been sent."
 			outcome.Done = true
 		}
-		if !outcome.Done && (outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
+		if !outcome.Done && outcome.ErrorCode != "upstream_queue_saturated" &&
+			(outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
 			// Capacity waits do not spend the failure retry budget, but outbound
 			// calls still belong in the audit trail. Bound metadata during long waits.
 			if len(attempts) < 128 {
@@ -463,6 +467,13 @@ func (s *Server) servePooled(
 			delete(skipped, candidate.key())
 			attempt--
 			continue
+		}
+		if outcome.ErrorCode == "upstream_queue_saturated" {
+			for _, other := range candidates {
+				if other.Route.Provider.ID == candidate.Route.Provider.ID {
+					skipped[other.key()] = true
+				}
+			}
 		}
 		configuredFailover := false
 		if !outcome.Done && !outcome.Compatibility && outcome.Status != http.StatusOK {
@@ -482,7 +493,8 @@ func (s *Server) servePooled(
 			}
 			decisions = append(decisions, RoutingDecision{CredentialID: candidate.Credential.ID, CredentialLabel: candidate.Credential.Label, Reason: "repeated_upstream_failure", Scope: "model", Limit: 2, Used: 2})
 		}
-		if !plan.NativeOpenRouter && !configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
+		if !plan.NativeOpenRouter && outcome.ErrorCode != "upstream_queue_saturated" &&
+			!configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
 			delete(skipped, candidate.key())
 			repairCandidateKey = candidate.key()
 			if credentialID := recovery.selectedCredentials[candidate.Route.Model.ID]; credentialID != "" {
@@ -917,6 +929,10 @@ func (s *Server) runAttempt(
 			}
 		}
 		if response.StatusCode != http.StatusUnprocessableEntity {
+			if message := upstreamErrorMessage(body, credential.Secret); providerQueueSaturated(response.StatusCode, message) {
+				record.Error, record.ErrorMessage, record.Retryable = "upstream_queue_saturated", message, true
+				return attemptOutcome{Record: record, Status: http.StatusServiceUnavailable, ErrorCode: record.Error, ErrorMessage: message, UpstreamRequestID: upstreamRequestID}
+			}
 			if hold, busy := providerConcurrencyHold(response.StatusCode, response.Header, body); busy {
 				_ = holdProviderBackoff.Run(r.Context(), s.redis, []string{providerBackoffKey(candidate.Route.Provider.ID)}, hold.Milliseconds()).Err()
 				record.Error, record.ErrorMessage, record.Retryable = "rate_limit_exceeded", upstreamErrorMessage(body, credential.Secret), true

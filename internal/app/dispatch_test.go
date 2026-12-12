@@ -1,11 +1,53 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestKimiNVIDIASamplingCompatibility(t *testing.T) {
+	public := map[string]any{
+		"model": "kimi-k3-1-pro", "messages": []any{map[string]any{"role": "user", "content": "Hello"}},
+		"temperature": json.Number("1.1"), "top_p": json.Number("1"), "frequency_penalty": json.Number("0.1"),
+	}
+	route := routeRuntime{
+		Provider: Provider{BaseURL: "https://integrate.api.nvidia.com/v1", APIFormat: "openai"},
+		Model:    ModelRoute{UpstreamModel: "moonshotai/kimi-k3.1-pro", SupportsChat: true, DefaultMaxOutputTokens: 64},
+	}
+	request := dispatchRequest{Public: public, PublicMode: messageModeChat, Endpoint: "chat/completions"}
+	server := &Server{redis: unreachableRedis()}
+	t.Cleanup(func() { _ = server.redis.Close() })
+	plan, err := server.buildPlan(context.Background(), request, route, dispatchState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Payload["temperature"] != float64(1) || plan.Payload["top_p"] != nil || plan.Payload["frequency_penalty"] != nil ||
+		public["temperature"] != json.Number("1.1") || public["top_p"] != json.Number("1") {
+		t.Fatalf("unexpected Kimi sampling values: %v", plan.Payload)
+	}
+	route.Provider.BaseURL = "https://other.example/v1"
+	plan, err = server.buildPlan(context.Background(), request, route, dispatchState{})
+	if err != nil || plan.Payload["top_p"] != json.Number("1") {
+		t.Fatalf("other provider should keep its own sampling options: %v, %v", plan.Payload, err)
+	}
+}
+
+func TestProviderQueueSaturated(t *testing.T) {
+	for _, message := range []string{
+		`router policy class "default" queue max_wait_ms limit reached (current=15001, limit=15000)`,
+		`router policy class "default" queue requests limit reached (current=32, limit=32)`,
+	} {
+		if !providerQueueSaturated(503, message) || providerQueueSaturated(400, message) {
+			t.Fatalf("wrong status classification for %q", message)
+		}
+	}
+	if providerQueueSaturated(503, "Service temporarily overloaded") {
+		t.Fatal("generic upstream overload does not establish a shared router queue failure")
+	}
+}
 
 // TestTranslateUpstreamResponseCoversEveryPoolCombination is the correctness
 // guard for a pooled alias that spans API formats: whichever provider serves the
