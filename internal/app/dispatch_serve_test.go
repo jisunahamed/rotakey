@@ -183,9 +183,8 @@ func TestRunAttemptForwardsRealOutputEvenWithZeroUsage(t *testing.T) {
 	}
 }
 
-// TestRunAttemptDeliversARepairableRejectionOnceTheBudgetIsSpent covers the end
-// of the retry budget: the caller must still receive the provider's own words
-// rather than a gateway-invented error.
+// A spent compatibility budget still records the upstream rejection for the
+// operator and returns the gateway's public error to the caller.
 func TestRunAttemptDeliversARepairableRejectionOnceTheBudgetIsSpent(t *testing.T) {
 	upstream := upstreamRejecting(t, http.StatusBadRequest, azureResponsesDemand)
 	server, candidate, plan := chatAttempt(t, upstream.URL)
@@ -202,8 +201,10 @@ func TestRunAttemptDeliversARepairableRejectionOnceTheBudgetIsSpent(t *testing.T
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), "use /v1/responses") {
-		t.Fatalf("the provider's own rejection did not reach the caller: %q", recorder.Body.String())
+	if !strings.Contains(recorder.Body.String(), "upstream_invalid_request") ||
+		strings.Contains(recorder.Body.String(), "use /v1/responses") ||
+		!strings.Contains(outcome.Record.ErrorMessage, "use /v1/responses") {
+		t.Fatalf("public error and attempt details differ from the contract: %q, %#v", recorder.Body.String(), outcome.Record)
 	}
 	// The endpoint was not switched, so the record must not claim it was.
 	if outcome.Record.SwitchedEndpoint != "" {

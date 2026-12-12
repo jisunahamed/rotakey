@@ -192,8 +192,11 @@ func TestStreamErrorRetainsProviderReasonWithSecretRedacted(t *testing.T) {
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
 	rec := httptest.NewRecorder()
 	out := s.streamAttempt(rec, httptest.NewRequest("POST", "/v1/messages", nil), dispatchRequest{Stream: true, PublicMode: messageModeAnthropic}, candidate, plan, response, reservation{}, AttemptRecord{}, "")
-	if out.ErrorCode != "upstream_stream_error" || !strings.Contains(out.ErrorMessage, "conversation is too long") || strings.Contains(out.ErrorMessage, "sensitive-key") || rec.Body.String() != body {
-		t.Fatalf("lost reason, secret leaked, or response altered: %+v", out)
+	if out.ErrorCode != "upstream_stream_error" || out.ErrorMessage != publicStreamErrorMessage ||
+		!strings.Contains(out.Record.ErrorMessage, "conversation is too long") || strings.Contains(out.Record.ErrorMessage, "sensitive-key") ||
+		!strings.Contains(rec.Body.String(), publicStreamErrorMessage) || strings.Contains(rec.Body.String(), "conversation is too long") ||
+		strings.Contains(rec.Body.String(), "sensitive-key") {
+		t.Fatalf("upstream evidence or sanitized response differs from the contract: %+v, %q", out, rec.Body.String())
 	}
 }
 
