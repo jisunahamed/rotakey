@@ -325,6 +325,8 @@ export type RequestLog = {
     status_code: number;
     error?: string;
     error_message?: string;
+    failure_phase?: string;
+    stream?: boolean;
     retryable: boolean;
     duration_ms: number;
     removed_parameters?: string[];

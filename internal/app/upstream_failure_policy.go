@@ -10,15 +10,34 @@ import (
 	"time"
 )
 
-const kimiNVIDIAQueueBudget = 20 * time.Second
+const kimiNVIDIAQueueBudget = 30 * time.Second
 
 type kimiQueueDeadlineKey struct{}
 
-var errKimiQueueBudget = errors.New("NVIDIA did not start a response within the 20-second upstream wait")
+var errKimiQueueBudget = errors.New("The upstream service did not start a response within " + kimiNVIDIAQueueBudget.String() + ".")
 
 func isNVIDIAKimiChat(route routeRuntime, path string) bool {
 	return path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
 		strings.EqualFold(route.Model.UpstreamModel, "moonshotai/kimi-k3.1-pro")
+}
+
+func inferenceAttemptContext(ctx context.Context, provider Provider, stream, kimi bool) (context.Context, context.CancelFunc) {
+	if stream && kimi {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, providerRetryTimeout(provider, stream))
+}
+
+func canRetryKimiUpstream(outcome attemptOutcome) bool {
+	if outcome.Done || outcome.Compatibility || outcome.ErrorCode == "upstream_queue_timeout" ||
+		credentialIndependentFailure(outcome.Status, outcome.ErrorMessage) {
+		return false
+	}
+	switch outcome.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	return outcome.Status >= 500 || outcome.Record.Error == "connection_error"
 }
 
 // Stop the timer at the response headers. The parent context and body retain

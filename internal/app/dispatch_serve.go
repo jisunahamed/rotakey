@@ -132,23 +132,6 @@ func routeModelIDs(routes []routeRuntime) []string {
 	return ids
 }
 
-// sharedProviderName is the provider to name in an error when the whole pool
-// belongs to one, and "" when several providers publish the alias. Naming a
-// single provider tells the operator where to look; naming one of many would be
-// misleading, so the message falls back to "for this model".
-func sharedProviderName(routes []routeRuntime) string {
-	if len(routes) == 0 {
-		return ""
-	}
-	name := routes[0].Provider.Name
-	for _, route := range routes[1:] {
-		if route.Provider.Name != name {
-			return ""
-		}
-	}
-	return name
-}
-
 // poolRetryTimeout takes the most generous deadline in the pool so a slow but
 // permitted provider is not cut short by a stricter sibling's timeout.
 func poolRetryTimeout(routes []routeRuntime, isStream bool) time.Duration {
@@ -296,8 +279,7 @@ func (s *Server) servePooled(
 	repairCandidateKey := ""
 	waitingProviderID := ""
 	var kimiDeadline time.Time
-	var kimiQueueRetried bool
-	kimiRetryCredential := ""
+	kimiRetryProvider := ""
 	compatibilityRetriesRemaining := 2
 	maxAttempts := min(12, len(candidates)+compatibilityRetriesRemaining+3)
 	attempts := make([]AttemptRecord, 0, maxAttempts)
@@ -331,18 +313,27 @@ func (s *Server) servePooled(
 			preparedPlans[c.Route.Model.ID] = recovery.prepare(c.Route, plans[c.Route.Model.ID])
 		}
 		selectionCtx, cancelSelection := retryContext, func() {}
-		selectionCredential := forcedCredential
-		retryingKimi := kimiRetryCredential != ""
+		retryingKimi := kimiRetryProvider != ""
+		selectionCandidates := candidates
 		if retryingKimi {
 			selectionCtx, cancelSelection = context.WithDeadline(retryContext, kimiDeadline)
-			selectionCredential = kimiRetryCredential
-			kimiRetryCredential = ""
+			selectionCandidates = nil
+			for _, candidate := range candidates {
+				if candidate.Route.Provider.ID == kimiRetryProvider {
+					selectionCandidates = append(selectionCandidates, candidate)
+				}
+			}
+			waitingProviderID = kimiRetryProvider
+			kimiRetryProvider = ""
 		}
-		selected, reserved, routing, selectErr := s.selectQueuedCandidate(selectionCtx, req, candidates, planTokenCosts(preparedPlans), skipped, selectionCredential, waitingProviderID)
+		selected, reserved, routing, selectErr := s.selectQueuedCandidate(selectionCtx, req, selectionCandidates, planTokenCosts(preparedPlans), skipped, forcedCredential, waitingProviderID)
 		cancelSelection()
 		waitingProviderID = ""
 		decisions = append(decisions, routing...)
 		if retryingKimi && r.Context().Err() == nil && (errors.Is(selectErr, context.DeadlineExceeded) || (selectErr == nil && selected == nil)) {
+			if !time.Now().Before(kimiDeadline) {
+				result.Status, result.ErrorCode = http.StatusServiceUnavailable, "upstream_queue_timeout"
+			}
 			break
 		}
 		if selectErr != nil {
@@ -378,7 +369,7 @@ func (s *Server) servePooled(
 			// kind of answer: the alias exists and is configured, but no key behind
 			// it can serve, and only the operator can change that. This is what the
 			// alias disappearing from /v1/models used to hide behind a 404.
-			if message, terminal := unavailablePoolMessage(soleBlockingReason(decisions), sharedProviderName(routes)); terminal {
+			if message, terminal := unavailablePoolMessage(soleBlockingReason(decisions), ""); terminal {
 				result.Status, result.ErrorCode, result.ErrorMessage = http.StatusServiceUnavailable, "no_healthy_credential", message
 				s.writePoolError(w, r, req.PublicMode, result.Status, result.ErrorCode, result.ErrorMessage)
 				s.storePoolLog(r.Context(), req, result, attempts, decisions)
@@ -423,9 +414,9 @@ func (s *Server) servePooled(
 			continue
 		}
 
-		attemptCtx, cancelAttempt := context.WithTimeout(retryContext, providerRetryTimeout(candidate.Route.Provider, executionStream))
-		attemptCtx = context.WithValue(attemptCtx, admissionHeldKey{}, true)
 		isKimi := isNVIDIAKimiChat(candidate.Route, plan.Path)
+		attemptCtx, cancelAttempt := inferenceAttemptContext(retryContext, candidate.Route.Provider, executionStream, isKimi)
+		attemptCtx = context.WithValue(attemptCtx, admissionHeldKey{}, true)
 		if isKimi {
 			if kimiDeadline.IsZero() {
 				kimiDeadline = time.Now().Add(kimiNVIDIAQueueBudget)
@@ -479,7 +470,20 @@ func (s *Server) servePooled(
 			outcome.Done = true
 		}
 		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
-		if !outcome.Done && !queueEnded &&
+		if isKimi && forcedCredential == "" && canRetryKimiUpstream(outcome) && time.Now().Before(kimiDeadline) {
+			kimiRetryProvider = candidate.Route.Provider.ID
+			for _, other := range candidates {
+				if other.Credential.ID == candidate.Credential.ID {
+					skipped[other.key()] = true
+				}
+			}
+			attempts = append(attempts, outcome.Record)
+			result.Status, result.ErrorCode, result.ErrorMessage = outcome.Status, outcome.ErrorCode, outcome.ErrorMessage
+			result.UpstreamRequestID = outcome.UpstreamRequestID
+			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
+			continue
+		}
+		if !isKimi && !outcome.Done && !queueEnded &&
 			(outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
 			// Capacity waits do not spend the failure retry budget, but outbound
 			// calls still belong in the audit trail. Bound metadata during long waits.
@@ -489,17 +493,6 @@ func (s *Server) servePooled(
 			waitingProviderID = candidate.Route.Provider.ID
 			delete(skipped, candidate.key())
 			attempt--
-			continue
-		}
-		if isKimi && outcome.ErrorCode == "upstream_queue_saturated" && !kimiQueueRetried && time.Now().Before(kimiDeadline) {
-			kimiQueueRetried = true
-			kimiRetryCredential = candidate.Credential.ID
-			waitingProviderID = candidate.Route.Provider.ID
-			delete(skipped, candidate.key())
-			attempts = append(attempts, outcome.Record)
-			result.Status, result.ErrorCode, result.ErrorMessage = outcome.Status, outcome.ErrorCode, outcome.ErrorMessage
-			result.UpstreamRequestID = outcome.UpstreamRequestID
-			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
 			continue
 		}
 		if queueEnded {
@@ -648,16 +641,8 @@ func (s *Server) servePooled(
 	if result.Status == 0 {
 		result.Status = http.StatusBadGateway
 	}
-	if isOpenRouterProvider(result.Route.Provider) && len(result.Response) > 0 && !result.Truncated {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(result.Status)
-		_, _ = w.Write(result.Response)
-		s.storePoolLog(r.Context(), req, result, attempts, decisions)
-		return
-	}
-	s.writePoolError(w, r, req.PublicMode, result.Status,
-		valueOr(result.ErrorCode, "upstream_unavailable"),
-		valueOr(result.ErrorMessage, "No provider in the pool could serve this request."))
+	result.ErrorCode, result.ErrorMessage = publicUpstreamError(result.Status, result.ErrorCode)
+	s.writePoolError(w, r, req.PublicMode, result.Status, result.ErrorCode, result.ErrorMessage)
 	s.storePoolLog(r.Context(), req, result, attempts, decisions)
 }
 
@@ -1057,9 +1042,7 @@ func (s *Server) setCompatibilityHeaders(w http.ResponseWriter, plan upstreamPla
 	}
 }
 
-// writeAttemptFailure surfaces an upstream rejection to the caller. The upstream
-// body is passed straight through for same-protocol requests and reshaped when
-// the caller spoke a different protocol.
+// Keep the original rejection on the attempt and render a gateway error for the caller.
 func (s *Server) writeAttemptFailure(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1079,15 +1062,8 @@ func (s *Server) writeAttemptFailure(
 		record.Retryable = true
 		return attemptOutcome{Record: record, Status: response.StatusCode, ErrorCode: code, ErrorMessage: message, ResponseBody: body, Truncated: truncated, UpstreamRequestID: upstreamRequestID}
 	}
-	copyResponseHeaders(w, req.PublicMode, response.Header)
-	sameProtocol := (req.PublicMode == messageModeAnthropic) == (upstreamProtocolIsAnthropic(response))
-	if sameProtocol {
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(body)
-	} else {
-		s.writePoolError(w, r, req.PublicMode, response.StatusCode, code,
-			valueOr(message, "The upstream provider rejected the request."))
-	}
+	code, message = publicUpstreamError(response.StatusCode, "")
+	s.writePoolError(w, r, req.PublicMode, response.StatusCode, code, message)
 	return attemptOutcome{
 		Done: true, Record: record, Status: response.StatusCode,
 		ErrorCode: code, ErrorMessage: message, ResponseBody: body, Truncated: truncated,
@@ -1117,15 +1093,6 @@ func upstreamFailureMessage(status int, path, message string) string {
 	default:
 		return "The provider does not serve this model at " + path + ". Check the upstream model ID and the provider base URL."
 	}
-}
-
-// upstreamProtocolIsAnthropic reports whether an error body can be forwarded to
-// an Anthropic client untouched, judged from the URL the attempt used.
-func upstreamProtocolIsAnthropic(response *http.Response) bool {
-	if response.Request == nil || response.Request.URL == nil {
-		return false
-	}
-	return strings.HasSuffix(response.Request.URL.Path, "/messages")
 }
 
 // streamAttempt relays a streaming upstream response, translating the event
@@ -1198,7 +1165,7 @@ func (s *Server) streamAttempt(
 	}
 
 	evidence := &streamEvidenceReader{source: source, secret: candidate.Credential.Secret}
-	source = evidence
+	source = newPublicErrorStream(evidence)
 	var (
 		streamCode          string
 		streamErr           error
@@ -1285,6 +1252,9 @@ func (s *Server) streamAttempt(
 		ErrorCode: record.Error, ErrorMessage: record.ErrorMessage,
 		InputTokens: actualInput, OutputTokens: outputTokens,
 		UpstreamRequestID: upstreamRequestID,
+	}
+	if streamCode != "" {
+		outcome.ErrorCode, outcome.ErrorMessage = "upstream_stream_error", publicStreamErrorMessage
 	}
 	if capture != nil {
 		outcome.ResponseBody = append([]byte(nil), capture.Bytes()...)

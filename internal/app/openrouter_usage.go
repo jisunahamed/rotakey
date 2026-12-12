@@ -199,12 +199,16 @@ func (s *Server) finishOpenRouterAttempt(w http.ResponseWriter, r *http.Request,
 		record.ErrorMessage = upstreamErrorMessage(body, candidate.Credential.Secret)
 		return attemptOutcome{Status: 429, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage, ResponseBody: body, Truncated: truncated}
 	}
-	if response.StatusCode >= 500 && req.PublicMode != messageModeOpenRouter {
+	if response.StatusCode >= 400 {
 		body, truncated, _ := boundedBody(response.Body, 1<<20)
+		if response.StatusCode >= 500 && req.PublicMode != messageModeOpenRouter {
+			_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
+			record.Error, record.Retryable = "upstream_error", true
+			record.ErrorMessage = upstreamErrorMessage(body, candidate.Credential.Secret)
+			return attemptOutcome{Status: response.StatusCode, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage, ResponseBody: body, Truncated: truncated}
+		}
 		_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
-		record.Error, record.Retryable = "upstream_error", true
-		record.ErrorMessage = upstreamErrorMessage(body, candidate.Credential.Secret)
-		return attemptOutcome{Status: response.StatusCode, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage, ResponseBody: body, Truncated: truncated}
+		return s.writeAttemptFailure(w, r, req, plan, response, body, truncated, record, candidate.Credential, generation)
 	}
 	observer := newOpenRouterObserver(strings.Contains(response.Header.Get("Content-Type"), "text/event-stream"), s.cfg.MaxResponseBytes)
 	observer.generation = generation
@@ -230,19 +234,21 @@ func (s *Server) finishOpenRouterAttempt(w http.ResponseWriter, r *http.Request,
 	delivery := &responseByteWriter{ResponseWriter: w}
 	w.WriteHeader(response.StatusCode)
 	capture := &limitedCapture{limit: s.cfg.CaptureBytes}
-	err := relaySuccessfulStream(delivery, source, io.MultiWriter(observer, capture))
+	source = io.TeeReader(source, observer)
+	var evidence *streamEvidenceReader
+	if observer.stream {
+		evidence = &streamEvidenceReader{source: source, secret: candidate.Credential.Secret}
+		source = newPublicErrorStream(evidence)
+	}
+	err := relaySuccessfulStream(delivery, source, capture)
 	observer.finish()
 	record.ResponseBytes = delivery.bytesWritten
 	input, output := reportedUsageTokens(observer.usage)
 	_ = s.limiter.AdjustTokens(context.WithoutCancel(r.Context()), reserved, input+output)
 	outcome := attemptOutcome{Done: true, ResponseComplete: err == nil, Status: response.StatusCode, Record: record, ResponseBody: append([]byte(nil), capture.Bytes()...), Truncated: capture.truncated, InputTokens: input, OutputTokens: output, UpstreamRequestID: observer.generation}
-	if response.StatusCode >= 400 {
-		outcome.ErrorCode = "upstream_error"
-		outcome.ErrorMessage = upstreamErrorMessage(capture.Bytes(), candidate.Credential.Secret)
-	}
-	if observer.streamError {
-		outcome.ErrorCode = "upstream_error"
-		outcome.ErrorMessage = "Upstream returned an error event/envelope; it was forwarded unchanged."
+	if evidence != nil && evidence.errorCode != "" {
+		outcome.Record.Error, outcome.Record.ErrorMessage = evidence.errorCode, evidence.errorMessage
+		outcome.ErrorCode, outcome.ErrorMessage = "upstream_stream_error", publicStreamErrorMessage
 	}
 	if err != nil {
 		outcome.ErrorCode = "response_interrupted"

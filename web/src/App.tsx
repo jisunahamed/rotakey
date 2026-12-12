@@ -3910,7 +3910,10 @@ function LogDiagnosis({ log }: { log: RequestLog }) {
               <strong>{attempt.credential_label || "Upstream"} · {attempt.status_code ? `HTTP ${attempt.status_code}` : attempt.error}</strong>
               <p>{attempt.error_message || humanizeErrorCode(attempt.error || log.error_code || "upstream_error")}</p>
             </span>
-            <small>{attempt.retryable ? "retryable" : "final"} · {attempt.duration_ms} ms</small>
+            <small>{attempt.failure_phase === "before_upstream_headers"
+              ? (attempt.stream ? "stream not started" : "no response headers")
+              : attempt.failure_phase === "stream" ? "stream started" : (attempt.retryable ? "retryable" : "final")
+            } · {attempt.duration_ms} ms</small>
           </div>
         ))}
         {decisions.length === 0 && failedAttempts.length === 0 && (
@@ -3927,7 +3930,7 @@ function LogDiagnosis({ log }: { log: RequestLog }) {
         {log.error_message && (decisions.length > 0 || failedAttempts.length > 0) && (
           <div>
             <span className="log-diagnosis__marker">→</span>
-            <span><strong>Reply sent to the caller</strong><p>{log.error_message}</p></span>
+            <span><strong>Final error</strong><p>{log.error_message}</p></span>
             <small>HTTP {log.status_code}</small>
           </div>
         )}

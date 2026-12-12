@@ -208,6 +208,11 @@ func (s *Server) handleOpenRouterResource(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= 400 {
+		body, _, _ := boundedBody(response.Body, 1<<20)
+		s.writeResourceUpstreamError(w, r, messageModeOpenRouter, response.StatusCode, body, secret)
+		return
+	}
 	copyUpstreamHeaders(w.Header(), response.Header)
 	// Store binding before exposing a newly created resource ID to the caller.
 	if r.Method == http.MethodPost && id == "" && strings.Contains(response.Header.Get("Content-Type"), "json") && response.StatusCode/100 == 2 {

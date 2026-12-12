@@ -44,7 +44,7 @@ func (r *streamEvidenceReader) observe(line []byte) {
 	if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(text, "data:"))), &chunk) != nil {
 		return
 	}
-	if chunk["error"] != nil {
+	if chunk["error"] != nil || chunk["type"] == "error" || chunk["type"] == "response.failed" {
 		r.errorCode = "upstream_stream_error"
 		r.errorMessage = upstreamErrorMessage([]byte(strings.TrimSpace(strings.TrimPrefix(text, "data:"))), r.secret)
 	}

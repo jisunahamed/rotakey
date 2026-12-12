@@ -60,8 +60,7 @@ func (s *Server) handleAnthropicFileCreate(w http.ResponseWriter, r *http.Reques
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		s.markCredentialFailure(r.Context(), selected.ID, response.StatusCode, parseRetryAfter(response.Header.Get("Retry-After")))
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(body)
+		s.writeResourceUpstreamError(w, r, messageModeAnthropic, response.StatusCode, body, selected.Secret)
 		return
 	}
 	var state map[string]any
@@ -238,8 +237,7 @@ func (s *Server) handleAnthropicBatchCreate(w http.ResponseWriter, r *http.Reque
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		s.markCredentialFailure(r.Context(), selected.ID, response.StatusCode, parseRetryAfter(response.Header.Get("Retry-After")))
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(body)
+		s.writeResourceUpstreamError(w, r, messageModeAnthropic, response.StatusCode, body, selected.Secret)
 		return
 	}
 	var state map[string]any
@@ -459,6 +457,9 @@ func (s *Server) proxyAnthropicResource(w http.ResponseWriter, r *http.Request, 
 		s.markCredentialSuccess(r.Context(), credential.ID)
 	} else {
 		s.markCredentialFailure(r.Context(), credential.ID, response.StatusCode, parseRetryAfter(response.Header.Get("Retry-After")))
+		body, _, _ := boundedBody(response.Body, 1<<20)
+		s.writeResourceUpstreamError(w, r, messageModeAnthropic, response.StatusCode, body, credential.Secret)
+		return
 	}
 	if suffix == "/content" {
 		w.WriteHeader(response.StatusCode)

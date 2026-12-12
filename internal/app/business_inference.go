@@ -296,7 +296,7 @@ func (s *Server) dispatchBusinessInference(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer response.Body.Close()
-	s.relayBusinessResponse(w, r, b, key, route, path, id, response, log)
+	s.relayBusinessResponse(w, r, b, key, route, path, id, response, secret, log)
 }
 
 func businessLimit(value, fallback int64) int64 {
@@ -439,14 +439,14 @@ func (s *Server) businessCatalog(w http.ResponseWriter, r *http.Request, key bus
 	}
 	response, e := s.businessHTTPClient().Do(req)
 	if e != nil {
-		businessError(w, r, 502, "catalog_unavailable", "OpenRouter catalog is unavailable.")
+		businessError(w, r, 502, "catalog_unavailable", "The upstream catalog is unavailable.")
 		return
 	}
 	defer response.Body.Close()
 	copyOpenRouterHeaders(w.Header(), response.Header)
 	if response.StatusCode != 200 {
-		w.WriteHeader(response.StatusCode)
-		_ = relaySuccessfulStream(w, response.Body, nil)
+		body, _, _ := boundedBody(response.Body, 1<<20)
+		s.writeResourceUpstreamError(w, r, messageModeOpenRouter, response.StatusCode, body, secret)
 		return
 	}
 	identities, e := s.effectiveBusinessCatalogIdentities(ctx)
@@ -463,13 +463,13 @@ func (s *Server) businessCatalog(w http.ResponseWriter, r *http.Request, key bus
 	w.Header().Del("Last-Modified")
 	raw, truncated, e := boundedBody(response.Body, 16<<20)
 	if e != nil || truncated {
-		businessError(w, r, 502, "catalog_unavailable", "OpenRouter catalog could not be read.")
+		businessError(w, r, 502, "catalog_unavailable", "The upstream catalog could not be read.")
 		return
 	}
 	var envelope map[string]json.RawMessage
 	var list []json.RawMessage
 	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope["data"], &list) != nil {
-		businessError(w, r, 502, "catalog_unavailable", "OpenRouter catalog could not be decoded.")
+		businessError(w, r, 502, "catalog_unavailable", "The upstream catalog could not be decoded.")
 		return
 	}
 	for i, item := range list {
@@ -494,13 +494,30 @@ func (s *Server) businessCatalog(w http.ResponseWriter, r *http.Request, key bus
 	businessNotFound(w)
 }
 
-func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b businessProfile, k businessUserKey, route businessInferenceRoute, path, id string, response *http.Response, log *logInput) {
+func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b businessProfile, k businessUserKey, route businessInferenceRoute, path, id string, response *http.Response, secret []byte, log *logInput) {
 	usage := route.Mode == "inference"
 	streaming := strings.Contains(response.Header.Get("Content-Type"), "text/event-stream")
 	observer := newOpenRouterObserver(streaming, 2<<20)
 	observer.generation = response.Header.Get("X-Generation-Id")
 	if usage && observer.generation != "" {
 		s.noteBusinessGeneration(r.Context(), id, observer.generation, response.StatusCode)
+	}
+	if response.StatusCode >= 400 {
+		body, _, _ := boundedBody(response.Body, 1<<20)
+		code, message := publicUpstreamError(response.StatusCode, "")
+		if log != nil {
+			log.ErrorCode, log.ErrorMessage = code, message
+			log.UpstreamRequestID = observer.generation
+			log.Attempts = append(log.Attempts, AttemptRecord{
+				StatusCode: response.StatusCode, Error: upstreamErrorCode(body),
+				ErrorMessage: upstreamErrorMessage(body, secret), FailurePhase: "upstream_rejection",
+			})
+		}
+		if usage {
+			s.finishBusinessUsage(r.Context(), id, response.StatusCode, observer, true)
+		}
+		businessError(w, r, response.StatusCode, code, message)
+		return
 	}
 	kind := businessCreatedResource(r.Method, path)
 	var source io.Reader = response.Body
@@ -518,13 +535,24 @@ func (s *Server) relayBusinessResponse(w http.ResponseWriter, r *http.Request, b
 	copyOpenRouterHeaders(w.Header(), response.Header)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(response.StatusCode)
-	var capture io.Writer
+	var evidence *streamEvidenceReader
 	if streaming || strings.Contains(response.Header.Get("Content-Type"), "json") {
-		capture = observer
+		source = io.TeeReader(source, observer)
 	}
-	e := relaySuccessfulStream(w, source, capture)
+	if streaming {
+		evidence = &streamEvidenceReader{source: source, secret: secret}
+		source = newPublicErrorStream(evidence)
+	}
+	e := relaySuccessfulStream(w, source, nil)
 	observer.finish()
 	recordBusinessResponse(log, r, response, observer, e)
+	if log != nil && evidence != nil && evidence.errorCode != "" {
+		log.Attempts = append(log.Attempts, AttemptRecord{StatusCode: response.StatusCode, Stream: true,
+			Error: evidence.errorCode, ErrorMessage: evidence.errorMessage, FailurePhase: "stream"})
+		if e == nil {
+			log.ErrorCode, log.ErrorMessage = "upstream_stream_error", publicStreamErrorMessage
+		}
+	}
 	if kind != "" && response.StatusCode/100 == 2 {
 		s.saveBusinessResource(r.Context(), b.ID, k, kind, id, observer)
 	}
