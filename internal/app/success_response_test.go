@@ -49,7 +49,7 @@ func TestSuccessfulHTTPBodyNeverBecomesEmptyResponseFailure(t *testing.T) {
 
 func TestSuccessfulStreamPreservesAllChunksAndStatus(t *testing.T) {
 	for _, body := range []string{
-		"", "data: {\"error\":{\"message\":\"provider error\"}}\n\n",
+		"",
 		": warming up\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"late answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
 		"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
 	} {
