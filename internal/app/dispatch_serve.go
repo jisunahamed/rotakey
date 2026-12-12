@@ -295,6 +295,9 @@ func (s *Server) servePooled(
 	repeatedFailures := map[string]int{}
 	repairCandidateKey := ""
 	waitingProviderID := ""
+	var kimiDeadline time.Time
+	var kimiQueueRetried bool
+	kimiRetryCredential := ""
 	compatibilityRetriesRemaining := 2
 	maxAttempts := min(12, len(candidates)+compatibilityRetriesRemaining+3)
 	attempts := make([]AttemptRecord, 0, maxAttempts)
@@ -327,9 +330,21 @@ func (s *Server) servePooled(
 		for _, c := range candidates {
 			preparedPlans[c.Route.Model.ID] = recovery.prepare(c.Route, plans[c.Route.Model.ID])
 		}
-		selected, reserved, routing, selectErr := s.selectQueuedCandidate(retryContext, req, candidates, planTokenCosts(preparedPlans), skipped, forcedCredential, waitingProviderID)
+		selectionCtx, cancelSelection := retryContext, func() {}
+		selectionCredential := forcedCredential
+		retryingKimi := kimiRetryCredential != ""
+		if retryingKimi {
+			selectionCtx, cancelSelection = context.WithDeadline(retryContext, kimiDeadline)
+			selectionCredential = kimiRetryCredential
+			kimiRetryCredential = ""
+		}
+		selected, reserved, routing, selectErr := s.selectQueuedCandidate(selectionCtx, req, candidates, planTokenCosts(preparedPlans), skipped, selectionCredential, waitingProviderID)
+		cancelSelection()
 		waitingProviderID = ""
 		decisions = append(decisions, routing...)
+		if retryingKimi && r.Context().Err() == nil && (errors.Is(selectErr, context.DeadlineExceeded) || (selectErr == nil && selected == nil)) {
+			break
+		}
 		if selectErr != nil {
 			if errors.Is(selectErr, context.Canceled) || errors.Is(selectErr, context.DeadlineExceeded) {
 				if len(attempts) == 0 {
@@ -410,6 +425,13 @@ func (s *Server) servePooled(
 
 		attemptCtx, cancelAttempt := context.WithTimeout(retryContext, providerRetryTimeout(candidate.Route.Provider, executionStream))
 		attemptCtx = context.WithValue(attemptCtx, admissionHeldKey{}, true)
+		isKimi := isNVIDIAKimiChat(candidate.Route, plan.Path)
+		if isKimi {
+			if kimiDeadline.IsZero() {
+				kimiDeadline = time.Now().Add(kimiNVIDIAQueueBudget)
+			}
+			attemptCtx = context.WithValue(attemptCtx, kimiQueueDeadlineKey{}, kimiDeadline)
+		}
 		stopLeaseWatch := make(chan struct{})
 		go func() {
 			select {
@@ -456,7 +478,8 @@ func (s *Server) servePooled(
 			outcome.ErrorMessage = "Client disconnected or cancelled before the full response was delivered. Partial output may have been sent."
 			outcome.Done = true
 		}
-		if !outcome.Done && outcome.ErrorCode != "upstream_queue_saturated" &&
+		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
+		if !outcome.Done && !queueEnded &&
 			(outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
 			// Capacity waits do not spend the failure retry budget, but outbound
 			// calls still belong in the audit trail. Bound metadata during long waits.
@@ -468,7 +491,18 @@ func (s *Server) servePooled(
 			attempt--
 			continue
 		}
-		if outcome.ErrorCode == "upstream_queue_saturated" {
+		if isKimi && outcome.ErrorCode == "upstream_queue_saturated" && !kimiQueueRetried && time.Now().Before(kimiDeadline) {
+			kimiQueueRetried = true
+			kimiRetryCredential = candidate.Credential.ID
+			waitingProviderID = candidate.Route.Provider.ID
+			delete(skipped, candidate.key())
+			attempts = append(attempts, outcome.Record)
+			result.Status, result.ErrorCode, result.ErrorMessage = outcome.Status, outcome.ErrorCode, outcome.ErrorMessage
+			result.UpstreamRequestID = outcome.UpstreamRequestID
+			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
+			continue
+		}
+		if queueEnded {
 			for _, other := range candidates {
 				if other.Route.Provider.ID == candidate.Route.Provider.ID {
 					skipped[other.key()] = true
@@ -493,7 +527,7 @@ func (s *Server) servePooled(
 			}
 			decisions = append(decisions, RoutingDecision{CredentialID: candidate.Credential.ID, CredentialLabel: candidate.Credential.Label, Reason: "repeated_upstream_failure", Scope: "model", Limit: 2, Used: 2})
 		}
-		if !plan.NativeOpenRouter && outcome.ErrorCode != "upstream_queue_saturated" &&
+		if !plan.NativeOpenRouter && !queueEnded &&
 			!configuredFailover && !repeatedFailure && recovery.handle(retryContext, &candidate, plan, &outcome, clients) {
 			delete(skipped, candidate.key())
 			repairCandidateKey = candidate.key()
@@ -754,7 +788,9 @@ func (s *Server) runAttempt(
 		forwardAnthropicHeaders(upstreamRequest.Header, r.Header)
 	}
 	attemptStarted := time.Now()
-	response, requestErr := client.Do(upstreamRequest)
+	deadline, _ := retryContext.Value(kimiQueueDeadlineKey{}).(time.Time)
+	response, finishRequest, requestErr := doBeforeUpstreamDeadline(client, upstreamRequest, deadline)
+	defer finishRequest()
 	if plan.NativeOpenRouter {
 		return s.finishOpenRouterAttempt(w, r, req, candidate, plan, response, requestErr, reserved, record, attemptStarted)
 	}
@@ -769,6 +805,10 @@ func (s *Server) runAttempt(
 			record.Error, record.Retryable = "client_cancelled", false
 			record.ErrorMessage = "Caller disconnected before upstream response headers arrived."
 			return attemptOutcome{Done: true, Status: 499, Record: record, ErrorCode: "cancelled", ErrorMessage: record.ErrorMessage}
+		}
+		if errors.Is(requestErr, errKimiQueueBudget) {
+			record.Error, record.ErrorMessage = "upstream_queue_timeout", errKimiQueueBudget.Error()
+			return attemptOutcome{Status: http.StatusServiceUnavailable, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage}
 		}
 		s.markCredentialFailure(r.Context(), credential.ID, 0, 0)
 		return attemptOutcome{

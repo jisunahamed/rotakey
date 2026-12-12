@@ -333,8 +333,7 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 	for _, path := range normalizeInvalidToolArguments(payload) {
 		plan.Replaced[path] = emptyToolArguments
 	}
-	if plan.Path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
-		strings.EqualFold(route.Model.UpstreamModel, "moonshotai/kimi-k3.1-pro") {
+	if isNVIDIAKimiChat(route, plan.Path) {
 		plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload,
 			[]string{"top_p", "frequency_penalty", "presence_penalty", "n"})...)
 		var temperature float64

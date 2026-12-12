@@ -1,12 +1,49 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 )
+
+const kimiNVIDIAQueueBudget = 20 * time.Second
+
+type kimiQueueDeadlineKey struct{}
+
+var errKimiQueueBudget = errors.New("NVIDIA did not start a response within the 20-second upstream wait")
+
+func isNVIDIAKimiChat(route routeRuntime, path string) bool {
+	return path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
+		strings.EqualFold(route.Model.UpstreamModel, "moonshotai/kimi-k3.1-pro")
+}
+
+// Stop the timer at the response headers. The parent context and body retain
+// the ordinary inference timeout, including for a long-running stream.
+func doBeforeUpstreamDeadline(client *http.Client, req *http.Request, deadline time.Time) (*http.Response, func(), error) {
+	if deadline.IsZero() {
+		response, err := client.Do(req)
+		return response, func() {}, err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, func() {}, errKimiQueueBudget
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(remaining, cancel)
+	response, err := client.Do(req.WithContext(ctx))
+	if !timer.Stop() {
+		cancel()
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		return nil, func() {}, errKimiQueueBudget
+	}
+	return response, cancel, err
+}
 
 // Stop key rotation after two identical 5xx replies to the same payload.
 // A changed repair payload or another route
