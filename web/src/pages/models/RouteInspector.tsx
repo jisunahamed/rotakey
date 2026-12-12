@@ -35,7 +35,7 @@ import {
 import { LearnedState } from "./LearnedState";
 import { LimitEditor } from "./LimitEditor";
 import { routeDraftFrom } from "./RouteForm";
-import { routeState, routeStateNote, type CheckResult, type Route } from "./state";
+import { checkModelRoute, routeState, routeStateNote, type CheckResult, type Route } from "./state";
 
 /** One row of the facts list. Two of these sit side by side in a narrow panel and
  *  the value ellipsises rather than widening the pane, so the full text stays on
@@ -56,6 +56,7 @@ export function RouteInspector({
   route,
   pooled,
   check,
+  sweeping,
   onClose,
   onEdit,
   onChecked,
@@ -69,6 +70,7 @@ export function RouteInspector({
    *  0 means it is not pooled and the row is not drawn. */
   pooled: number;
   check?: CheckResult;
+  sweeping: boolean;
   onClose: () => void;
   onEdit: () => void;
   /** Records a single route's check result in the page's own map, so the row and
@@ -89,17 +91,11 @@ export function RouteInspector({
     setBusy(true);
     onChecked({ state: "checking" });
     try {
-      const result = await api<{ warning?: string }>(`/api/admin/models/${route.id}/probe`, { method: "POST" });
-      if (result.warning) {
-        onChecked({ state: "failed", note: result.warning });
-        notify(result.warning, "danger");
-      } else {
-        onChecked({ state: "passed" });
-        notify(`${route.public_alias} answered.`);
-      }
-    } catch (caught) {
-      onChecked({ state: "failed", note: errorMessage(caught) });
-      notify(errorMessage(caught), "danger");
+      const result = await checkModelRoute(route.id);
+      onChecked(result);
+      if (result.state === "catalog") notify(`${route.public_alias} is listed in the provider catalog.`);
+      else if (result.state === "passed") notify(`${route.public_alias} answered.`);
+      else notify(result.note ?? "The check could not complete.", "danger");
     } finally {
       setBusy(false);
       await reload();
@@ -168,7 +164,7 @@ export function RouteInspector({
       }
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={() => void probe()}>
+          <Button variant="quiet" disabled={busy || sweeping} onClick={() => void probe()}>
             <Activity size={13} aria-hidden="true" /> {busy ? "Working…" : "Check it"}
           </Button>
           <Menu label={`More actions for ${route.public_alias}`}>

@@ -15,6 +15,7 @@ import (
 )
 
 var errModelProbeCredentialUnavailable = errors.New("add a healthy API key before validating this model")
+var errModelProbeBlocked = errors.New("live model check could not complete")
 
 func firstPositive(values ...int) int {
 	for _, value := range values {
@@ -950,45 +951,62 @@ func (s *Server) probeProviderModel(ctx context.Context, providerID string, inpu
 	ctx = context.WithValue(ctx, admissionServerKey{}, s)
 	provider, err := scanProvider(s.db.QueryRow(ctx, `SELECT `+providerColumns+` FROM providers WHERE id=$1`, providerID))
 	if err != nil {
-		return "failed", nil, nil, fmt.Errorf("provider was not found")
+		return "unverified", nil, nil, fmt.Errorf("%w: provider could not be loaded", errModelProbeBlocked)
 	}
 	if isOpenRouterProvider(provider) {
 		var raw []byte
+		var kind string
 		if s.db.QueryRow(ctx, `SELECT metadata FROM openrouter_catalog WHERE provider_id=$1 AND model_id=$2`, providerID, input.UpstreamModel).Scan(&raw) == nil {
 			input.Metadata = raw
 			profile := modelCapabilityProfile(provider, input, "catalog")
-			if profile["model_type"] != "text" {
+			kind = profile["model_type"]
+			if kind != "" && kind != "text" {
 				now := time.Now().UTC()
 				return "catalog_verified", profile, &now, nil
 			}
 		}
+		if kind == "" && input.ModelType != "" && input.ModelType != "text" {
+			return "unverified", nil, nil, fmt.Errorf("%w: OpenRouter catalog metadata is unavailable for this model", errModelProbeBlocked)
+		}
 	}
+	if !provider.Enabled {
+		return "unverified", nil, nil, fmt.Errorf("%w: provider is turned off", errModelProbeBlocked)
+	}
+	// Bound the entire live check, including waiting for admission and trying
+	// alternate keys, so it can return before the public proxy times out.
+	ctx, cancel := context.WithTimeout(ctx, min(modelProbeTimeout(provider), 85*time.Second))
+	defer cancel()
 	rows, err := s.db.Query(ctx, `
 		SELECT secret_cipher FROM credentials
 		WHERE provider_id=$1 AND enabled=TRUE
 		  AND (status='healthy' OR (status='cooldown' AND cooldown_until <= NOW()))
+		  AND (balance_usd IS NULL OR balance_spent_usd < balance_usd)
 		ORDER BY is_primary DESC, created_at, id
 	`, providerID)
 	if err != nil {
-		return "failed", nil, nil, fmt.Errorf("healthy API keys could not be loaded")
+		return "unverified", nil, nil, fmt.Errorf("%w: healthy API keys could not be loaded", errModelProbeBlocked)
 	}
 	defer rows.Close()
 	ciphertexts := make([][]byte, 0)
 	for rows.Next() {
 		var ciphertext []byte
 		if err := rows.Scan(&ciphertext); err != nil {
-			return "failed", nil, nil, fmt.Errorf("healthy API keys could not be loaded")
+			return "unverified", nil, nil, fmt.Errorf("%w: healthy API keys could not be loaded", errModelProbeBlocked)
 		}
 		ciphertexts = append(ciphertexts, ciphertext)
 	}
 	if err := rows.Err(); err != nil {
-		return "failed", nil, nil, fmt.Errorf("healthy API keys could not be loaded")
+		return "unverified", nil, nil, fmt.Errorf("%w: healthy API keys could not be loaded", errModelProbeBlocked)
 	}
 	if len(ciphertexts) == 0 {
 		return "unverified", nil, nil, errModelProbeCredentialUnavailable
 	}
 	var lastErr error
+	var modelErr error
 	for _, ciphertext := range ciphertexts {
+		if ctx.Err() != nil {
+			break
+		}
 		secret, decryptErr := s.vault.Decrypt(ciphertext)
 		if decryptErr != nil {
 			lastErr = fmt.Errorf("API key could not be decrypted")
@@ -999,14 +1017,26 @@ func (s *Server) probeProviderModel(ctx context.Context, providerID string, inpu
 			return status, profile, checkedAt, nil
 		}
 		lastErr = probeErr
+		if statusCode == http.StatusNotFound {
+			modelErr = probeErr
+		}
 		if !retryModelProbeWithAnotherCredential(statusCode) {
+			if statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity {
+				return "failed", nil, nil, lastErr
+			}
 			break
 		}
+	}
+	if ctx.Err() != nil {
+		return "unverified", nil, nil, fmt.Errorf("%w: %s", errModelProbeBlocked, safeProbeTransportError(ctx.Err()))
+	}
+	if modelErr != nil {
+		return "failed", nil, nil, modelErr
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("model capability probe failed")
 	}
-	return "failed", nil, nil, lastErr
+	return "unverified", nil, nil, fmt.Errorf("%w: %s", errModelProbeBlocked, lastErr)
 }
 
 func probeProviderModelWithSecret(ctx context.Context, provider Provider, input *modelInput, secret []byte) (string, map[string]string, *time.Time, int, error) {
@@ -1043,7 +1073,10 @@ func probeProviderModelWithSecret(ctx context.Context, provider Provider, input 
 	if audio != "" {
 		path, body, contentType = audioProbeRequest(upstreamModel, audio)
 	}
-	request, _ := http.NewRequestWithContext(probeContext, http.MethodPost, strings.TrimRight(provider.BaseURL, "/")+path, strings.NewReader(string(body)))
+	request, err := http.NewRequestWithContext(probeContext, http.MethodPost, strings.TrimRight(provider.BaseURL, "/")+path, strings.NewReader(string(body)))
+	if err != nil {
+		return "failed", nil, nil, 0, fmt.Errorf("provider base URL is invalid")
+	}
 	applyProviderHeaders(request, provider, secret)
 	request.Header.Set("Content-Type", contentType)
 	client, err := upstreamClient(provider)

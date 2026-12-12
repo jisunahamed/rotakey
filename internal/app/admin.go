@@ -878,8 +878,7 @@ func (s *Server) handleProbeModel(w http.ResponseWriter, r *http.Request) {
 	input.ModelType = previousFacts["model_type"]
 	status, profile, checkedAt, err := s.probeProviderModel(r.Context(), providerID, &input)
 	if err != nil {
-		if errors.Is(err, errModelProbeCredentialUnavailable) {
-			_, _ = s.db.Exec(r.Context(), `UPDATE model_routes SET capability_status='unverified', capability_error=$2, capabilities_checked_at=NOW(), updated_at=NOW() WHERE id=$1`, r.PathValue("id"), err.Error())
+		if errors.Is(err, errModelProbeCredentialUnavailable) || errors.Is(err, errModelProbeBlocked) {
 			writeError(w, http.StatusConflict, "model_probe_blocked", err.Error())
 			return
 		}

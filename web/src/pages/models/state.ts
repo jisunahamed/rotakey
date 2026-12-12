@@ -15,7 +15,8 @@
  *  serve.
  */
 
-import { countOf } from "../../lib/format";
+import { api, APIError } from "../../api";
+import { countOf, errorMessage } from "../../lib/format";
 import { readyKeyCount } from "../../lib/keys";
 import { endpointLabel } from "../../lib/copy";
 import type { Credential, ModelRoute, Provider } from "../../types";
@@ -32,10 +33,23 @@ export type Route = ModelRoute & { provider: Provider; credentials: Credential[]
  *  keys first. A route on a provider switched off half a minute ago is not
  *  "Ready" because it answered a probe before that. */
 export type CheckResult = {
-  state: "checking" | "passed" | "blocked" | "failed";
+  state: "checking" | "passed" | "catalog" | "blocked" | "failed";
   /** The provider's own words, when it gave any. */
   note?: string;
 };
+
+export async function checkModelRoute(id: string, signal?: AbortSignal): Promise<CheckResult> {
+  try {
+    const result = await api<{ capability_status: ModelRoute["capability_status"] }>(
+      `/api/admin/models/${id}/probe`, { method: "POST", signal }
+    );
+    return { state: result.capability_status === "catalog_verified" ? "catalog" : "passed" };
+  } catch (caught) {
+    if (signal?.aborted) throw caught;
+    const rejected = caught instanceof APIError && caught.code === "model_validation_failed";
+    return { state: rejected ? "failed" : "blocked", note: errorMessage(caught) };
+  }
+}
 
 export function routeState(route: Route, check?: CheckResult): ConsoleState {
   if (check?.state === "checking") return "checking";
@@ -43,7 +57,7 @@ export function routeState(route: Route, check?: CheckResult): ConsoleState {
   if (readyKeyCount(route) === 0) return "unavailable";
   if (check?.state === "failed") return "failed";
   if (check?.state === "blocked") return "unavailable";
-  if (check?.state === "passed") return "healthy";
+  if (check?.state === "passed" || check?.state === "catalog") return "healthy";
   if (route.capability_status === "failed") return "failed";
   if (route.capability_status === "probe_verified" || route.capability_status === "catalog_verified") return "healthy";
   return "unverified";
@@ -57,11 +71,12 @@ export function routeState(route: Route, check?: CheckResult): ConsoleState {
  *  reading "Cannot be used" is the same fact twice and neither says what to do. */
 export function routeStateNote(route: Route, check?: CheckResult): string {
   if (check?.state === "checking") return "";
+  if (check?.state === "blocked") return check.note || "Rotakey could not complete the check.";
+  if (check?.state === "catalog") return "The provider lists this model. No inference request was sent.";
   if (!route.enabled) return "This route is switched off, so it is not listed and callers asking for it get an error.";
   if (!route.provider.enabled) return `${route.provider.name} is switched off, so nothing on it can serve a request.`;
   if (route.credentials.length === 0) return `${route.provider.name} has no API key, so there is nothing to send this to.`;
   if (readyKeyCount(route) === 0) return `None of ${route.provider.name}'s ${countOf(route.credentials.length, "API key")} can serve a request right now.`;
-  if (check?.state === "blocked") return check.note || "Rotakey had nothing to run the check with.";
   if (check?.state === "failed") return check.note || "The provider refused the check.";
   if (check?.state === "passed") return "";
   if (route.capability_status === "failed") return route.capability_error || "The provider refused the last check.";

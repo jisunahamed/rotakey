@@ -359,6 +359,16 @@ func TestProbeEmbeddingModelUsesEmbeddingsEndpoint(t *testing.T) {
 	}
 }
 
+func TestModelProbeRejectsMalformedProviderURL(t *testing.T) {
+	input := modelInput{UpstreamModel: "example-model", SupportsChat: true}
+	status, _, _, code, err := probeProviderModelWithSecret(context.Background(), Provider{
+		BaseURL: "https://[invalid", APIFormat: "openai",
+	}, &input, []byte("test-key"))
+	if status != "failed" || code != 0 || err == nil {
+		t.Fatalf("malformed provider URL: status=%q code=%d error=%v", status, code, err)
+	}
+}
+
 func TestModelProbeTimeoutHonorsProviderLimit(t *testing.T) {
 	for _, test := range []struct {
 		seconds int

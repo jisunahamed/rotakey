@@ -13,10 +13,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { api, APIError } from "../../api";
+import { api } from "../../api";
 import { errorMessage } from "../../lib/format";
 import { useMediaQuery } from "../../lib/hooks";
-import { readyKeyCount, routeBlockReason } from "../../lib/keys";
+import { readyKeyCount } from "../../lib/keys";
 import { normalizeProviders, poolSizeByAlias } from "../../lib/normalize";
 import { useRoutingMode } from "../../lib/routing-mode";
 import { useTitleDetail, useURLState, type Page } from "../../routes";
@@ -44,7 +44,7 @@ import {
 } from "../../ui";
 import { RouteInspector } from "./RouteInspector";
 import { RouteSheet } from "./RouteForm";
-import { routeState, routeStateNote, upstreamEndpoints, type CheckResult, type Route } from "./state";
+import { checkModelRoute, routeState, routeStateNote, upstreamEndpoints, type CheckResult, type Route } from "./state";
 
 export { RouteSheet, routeDraftFrom, type RouteDraft } from "./RouteForm";
 
@@ -203,16 +203,9 @@ export function ModelsPage({
   const checkEverything = async () => {
     if (sweepRunning.current || routes.length === 0) return;
     sweepRunning.current = true;
-    const targets = interleaveRoutesByProvider(routes.filter((route) => readyKeyCount(route) > 0));
-    const skipped = routes.filter((route) => readyKeyCount(route) === 0);
-    // A route that cannot serve states its own reason. "Waiting for a healthy API
-    // key" is a lie when the provider is switched off or has no keys at all.
-    setChecks(
-      Object.fromEntries(
-        skipped.map((route) => [route.id, { state: "blocked", note: routeBlockReason(route) } as CheckResult])
-      )
-    );
-    setSweep({ done: skipped.length, total: routes.length });
+    const targets = interleaveRoutesByProvider(routes);
+    setChecks({});
+    setSweep({ done: 0, total: targets.length });
     setSweeping(true);
     stopSweep.current = false;
     const workerCount = Math.min(sweepConcurrency, targets.length);
@@ -223,6 +216,8 @@ export function ModelsPage({
     let cursor = 0;
     let done = 0;
     let passed = 0;
+    let catalog = 0;
+    let blocked = 0;
     let failed = 0;
     // One announcement per route is two hundred announcements on a real install,
     // which is a screen reader talking over itself for a minute. The bar keeps
@@ -236,42 +231,27 @@ export function ModelsPage({
         setChecks((current) => ({ ...current, [route.id]: { state: "checking" } }));
       }
       try {
-        const result = await api<{ warning?: string }>(`/api/admin/models/${route.id}/probe`, {
-          method: "POST",
-          signal: controller.signal
-        });
-        if (result.warning) {
-          failed++;
-          if (mounted.current) setChecks((current) => ({ ...current, [route.id]: { state: "failed", note: result.warning } }));
-        } else {
-          passed++;
-          if (mounted.current) setChecks((current) => ({ ...current, [route.id]: { state: "passed" } }));
-        }
-      } catch (caught) {
-        if (controller.signal.aborted) {
-          if (mounted.current) {
-            setChecks((current) => {
-              const next = { ...current };
-              delete next[route.id];
-              return next;
-            });
-          }
-          return;
-        }
-        const blocked = caught instanceof APIError && caught.code === "model_probe_blocked";
-        if (!blocked) failed++;
+        const result = await checkModelRoute(route.id, controller.signal);
+        if (result.state === "passed") passed++;
+        if (result.state === "catalog") catalog++;
+        if (result.state === "failed") failed++;
+        if (result.state === "blocked") blocked++;
+        if (mounted.current) setChecks((current) => ({ ...current, [route.id]: result }));
+      } catch {
         if (mounted.current) {
-          setChecks((current) => ({
-            ...current,
-            [route.id]: { state: blocked ? "blocked" : "failed", note: errorMessage(caught) }
-          }));
+          setChecks((current) => {
+            const next = { ...current };
+            delete next[route.id];
+            return next;
+          });
         }
+        return;
       } finally {
         sweepControllers.current.delete(controller);
       }
       done++;
       if (mounted.current) {
-        setSweep({ done: done + skipped.length, total: routes.length });
+        setSweep({ done, total: targets.length });
         if (done % milestone === 0 && done < targets.length) setSweepNote(`${done} of ${targets.length} checked.`);
       }
     };
@@ -290,11 +270,11 @@ export function ModelsPage({
     if (!mounted.current) return;
     setSweeping(false);
     const stopped = stopSweep.current;
-    const summary = `${passed} answered${
+    const summary = `${passed} answered${catalog ? `, ${catalog} listed in catalog` : ""}${
       failed ? `, ${failed} failed` : ""
-    }${skipped.length ? `, ${skipped.length} could not be checked` : ""}.`;
+    }${blocked ? `, ${blocked} could not be checked` : ""}.`;
     setSweepNote(stopped ? `Stopped after ${done} of ${targets.length}. ${summary}` : summary);
-    notify(stopped ? `Stopped after ${done} of ${targets.length}. ${summary}` : summary, failed ? "danger" : "success");
+    notify(stopped ? `Stopped after ${done} of ${targets.length}. ${summary}` : summary, failed || blocked ? "danger" : "success");
     await load(true);
   };
 
@@ -428,19 +408,11 @@ export function ModelsPage({
                       ))}
                     </select>
                   </label>
-                  <Menu label="Actions for every route shown" align="end">
-                    {sweeping ? (
-                      <MenuItem
-                        icon={<Activity size={14} aria-hidden="true" />}
-                        onSelect={stopChecking}
-                      >
-                        Stop checking
-                      </MenuItem>
-                    ) : (
-                      <MenuItem icon={<Activity size={14} aria-hidden="true" />} onSelect={checkEverything}>
-                        Check every route
-                      </MenuItem>
-                    )}
+                  <Button variant="quiet" disabled={!sweeping && Object.values(checks).some((check) => check.state === "checking")} onClick={sweeping ? stopChecking : checkEverything}>
+                    <Activity size={14} aria-hidden="true" />
+                    {sweeping ? "Stop checking" : "Check every route"}
+                  </Button>
+                  <Menu label="More route actions" align="end">
                     <MenuItem
                       tone="danger"
                       icon={<Trash2 size={14} aria-hidden="true" />}
@@ -553,6 +525,7 @@ export function ModelsPage({
                   route={selected}
                   pooled={routingMode === "model" ? poolSizes[selected.public_alias] ?? 1 : 1}
                   check={checks[selected.id]}
+                  sweeping={sweeping}
                   onClose={() => setInspectorOpen(false)}
                   onEdit={() => setSheet("edit")}
                   onChecked={(result) => setChecks((current) => ({ ...current, [selected.id]: result }))}
