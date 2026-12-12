@@ -12,6 +12,13 @@ func TestKimiNVIDIASamplingCompatibility(t *testing.T) {
 	public := map[string]any{
 		"model": "kimi-k3-1-pro", "messages": []any{map[string]any{"role": "user", "content": "Hello"}},
 		"temperature": json.Number("1.1"), "top_p": json.Number("1"), "frequency_penalty": json.Number("0.1"),
+		"tools": []any{map[string]any{"type": "function", "function": map[string]any{
+			"name": "lookup", "parameters": map[string]any{
+				"type": "object", "properties": map[string]any{
+					"items": map[string]any{"type": "array", "maxItems": "12", "items": map[string]any{"type": "string", "minLength": "1", "default": "1"}},
+				},
+			},
+		}}},
 	}
 	route := routeRuntime{
 		Provider: Provider{BaseURL: "https://integrate.api.nvidia.com/v1", APIFormat: "openai"},
@@ -28,9 +35,13 @@ func TestKimiNVIDIASamplingCompatibility(t *testing.T) {
 		public["temperature"] != json.Number("1.1") || public["top_p"] != json.Number("1") {
 		t.Fatalf("unexpected Kimi sampling values: %v", plan.Payload)
 	}
+	if wire := string(plan.Encoded); !strings.Contains(wire, `"maxItems":12`) ||
+		!strings.Contains(wire, `"minLength":1`) || !strings.Contains(wire, `"default":"1"`) {
+		t.Fatalf("unexpected Kimi tool schema: %s", wire)
+	}
 	route.Provider.BaseURL = "https://other.example/v1"
 	plan, err = server.buildPlan(context.Background(), request, route, dispatchState{})
-	if err != nil || plan.Payload["top_p"] != json.Number("1") {
+	if err != nil || plan.Payload["top_p"] != json.Number("1") || !strings.Contains(string(plan.Encoded), `"maxItems":"12"`) {
 		t.Fatalf("other provider should keep its own sampling options: %v, %v", plan.Payload, err)
 	}
 }
