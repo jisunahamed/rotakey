@@ -3707,6 +3707,7 @@ function LogsPage() {
   // resurrect a previous selection.
   const selected = listed ?? (detached && detached.id === selectedID ? detached : null);
   useTitleDetail(selected?.request_id ?? "");
+  const timing = selected?.attempts?.[selected.attempts.length - 1]?.stream_timing;
   const agedOut = selected !== null && listed === null;
   useEffect(() => {
     if (listed) setDetached(listed);
@@ -3844,16 +3845,19 @@ function LogsPage() {
                   tokens: a streamed reply carries a count only when the provider
                   sends a usage frame, and a request that failed never got one.
                   "0 in · 0 out" states a measurement that was never taken. */}
-              <div role="listitem"><span>Tokens</span>{selected.input_tokens || selected.output_tokens
+              <div role="listitem"><span>Tokens</span>{timing && !timing.output_reported && !selected.output_tokens
+                ? <strong>{selected.input_tokens ? "~" + formatCompact(selected.input_tokens) + " in · " : ""}Output not reported</strong>
+                : selected.input_tokens || selected.output_tokens
                 ? <strong title={`${selected.input_tokens} input · ${selected.output_tokens} output`}>{formatCompact(selected.input_tokens)} in · {formatCompact(selected.output_tokens)} out</strong>
                 : <strong title="The provider reported no token usage for this request.">Not reported</strong>}</div>
             </div>
+            {timing && <StreamDiagnostics timing={timing} />}
             {agedOut && (
               <InlineNotice>
                 This request has scrolled out of the newest 100, so it is no longer in the list. What is shown here is the last reading of it.
               </InlineNotice>
             )}
-            {selected.state === "queued" ? <InlineNotice>Queued · position {selected.queue_position ?? "—"} · {selected.wait_reason ?? "waiting for capacity"}. Waited {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s. Runs automatically unless the client cancels.</InlineNotice> : selected.running ? <InlineNotice>Request is running. This inspector will switch to the final status automatically.</InlineNotice> : selected.status_code >= 400 && <LogDiagnosis log={selected} />}
+            {selected.state === "queued" ? <InlineNotice>Queued · position {selected.queue_position ?? "—"} · {selected.wait_reason ?? "waiting for capacity"}. Waited {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s. Runs automatically unless the client cancels.</InlineNotice> : selected.running ? <InlineNotice>{selected.wait_reason || "Request is running"}. This inspector will switch to the final status automatically.</InlineNotice> : selected.status_code >= 400 && <LogDiagnosis log={selected} />}
             {(selected.queue_wait_ms ?? 0) > 0 && <p>Queue wait: {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s · Processing: {(Math.max(0, selected.latency_ms - (selected.queue_wait_ms ?? 0)) / 1000).toFixed(1)}s</p>}
             <OpenRouterUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} />
             <RepairHistory requestID={selected.request_id} />
@@ -3878,6 +3882,24 @@ function LogsPage() {
           </aside>
         )}
       </div>
+    </div>
+  );
+}
+
+function StreamDiagnostics({ timing }: { timing: NonNullable<RequestLog["attempts"][number]["stream_timing"]> }) {
+  const elapsed = (ms: number) => ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(2) + " s";
+  const reasoningOnly = timing.reasoning_ms != null && timing.text_ms == null && timing.tool_ms == null;
+  return (
+    <div>
+      <p>Last attempt · Headers {elapsed(timing.headers_ms)}
+        {timing.reasoning_ms != null && " · First reasoning " + elapsed(timing.reasoning_ms)}
+        {timing.text_ms != null && " · First text " + elapsed(timing.text_ms)}
+        {timing.tool_ms != null && " · First tool call " + elapsed(timing.tool_ms)}
+        {timing.finish && " · Finish " + timing.finish}
+      </p>
+      {timing.headers_ms >= 30000 && <p>Upstream headers took at least 30 seconds. This wait occurred before streaming.</p>}
+      {reasoningOnly && timing.finish === "length" && <p>Reasoning reached the output limit before any text or tool call arrived.</p>}
+      {timing.tool_ms != null && timing.text_ms == null && <p>The model returned a tool call without visible text.</p>}
     </div>
   );
 }

@@ -20,7 +20,7 @@ func TestKimiUpstreamWaitCancelsBeforeHeaders(t *testing.T) {
 	}
 	response, finish, err := doBeforeUpstreamDeadline(client, req, time.Now().Add(10*time.Millisecond))
 	defer finish()
-	if response != nil || !errors.Is(err, errKimiQueueBudget) || req.Context().Err() != nil {
+	if response != nil || !errors.Is(err, errUpstreamQueueBudget) || req.Context().Err() != nil {
 		t.Fatalf("wait should expire without cancelling the caller: response=%v err=%v", response, err)
 	}
 }

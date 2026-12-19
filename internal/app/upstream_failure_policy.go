@@ -10,25 +10,30 @@ import (
 	"time"
 )
 
-const kimiNVIDIAQueueBudget = 30 * time.Second
+const upstreamQueueBudget = 30 * time.Second
 
-type kimiQueueDeadlineKey struct{}
+type queueDeadlineKey struct{}
 
-var errKimiQueueBudget = errors.New("The upstream service did not start a response within " + kimiNVIDIAQueueBudget.String() + ".")
+var errUpstreamQueueBudget = errors.New("The upstream service did not start a response within " + upstreamQueueBudget.String() + ".")
 
 func isNVIDIAKimiChat(route routeRuntime, path string) bool {
 	return path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
 		strings.EqualFold(route.Model.UpstreamModel, "moonshotai/kimi-k3.1-pro")
 }
 
-func inferenceAttemptContext(ctx context.Context, provider Provider, stream, kimi bool) (context.Context, context.CancelFunc) {
-	if stream && kimi {
+func isNVIDIAGLMFlash(route routeRuntime, path string) bool {
+	return path == "/chat/completions" && isNVIDIAOpenAIProvider(route.Provider) &&
+		strings.EqualFold(route.Model.UpstreamModel, "z-ai/glm-5.3-flash")
+}
+
+func inferenceAttemptContext(ctx context.Context, provider Provider, stream, boundedQueue bool) (context.Context, context.CancelFunc) {
+	if stream && boundedQueue {
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, providerRetryTimeout(provider, stream))
 }
 
-func canRetryKimiUpstream(outcome attemptOutcome) bool {
+func canRetryWithinQueueBudget(outcome attemptOutcome) bool {
 	if outcome.Done || outcome.Compatibility || outcome.ErrorCode == "upstream_queue_timeout" ||
 		credentialIndependentFailure(outcome.Status, outcome.ErrorMessage) {
 		return false
@@ -49,7 +54,7 @@ func doBeforeUpstreamDeadline(client *http.Client, req *http.Request, deadline t
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return nil, func() {}, errKimiQueueBudget
+		return nil, func() {}, errUpstreamQueueBudget
 	}
 	ctx, cancel := context.WithCancel(req.Context())
 	timer := time.AfterFunc(remaining, cancel)
@@ -59,7 +64,7 @@ func doBeforeUpstreamDeadline(client *http.Client, req *http.Request, deadline t
 		if response != nil {
 			_ = response.Body.Close()
 		}
-		return nil, func() {}, errKimiQueueBudget
+		return nil, func() {}, errUpstreamQueueBudget
 	}
 	return response, cancel, err
 }

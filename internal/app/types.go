@@ -167,6 +167,7 @@ type routeRuntime struct {
 }
 
 type AttemptRecord struct {
+	StreamTiming       *StreamTiming     `json:"stream_timing,omitempty"`
 	CallerRequestID    string            `json:"caller_request_id,omitempty"`
 	Stream             bool              `json:"stream,omitempty"`
 	ResponseComplete   bool              `json:"response_complete,omitempty"`

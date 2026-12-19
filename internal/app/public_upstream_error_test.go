@@ -16,19 +16,19 @@ func TestKimiStreamRetainsCallerCancellationWithoutExecutionDeadline(t *testing.
 		t.Fatal("Kimi stream should not have an execution deadline")
 	}
 	cancel()
-	if stream.Err() == nil || kimiNVIDIAQueueBudget != 30*time.Second {
+	if stream.Err() == nil || upstreamQueueBudget != 30*time.Second {
 		t.Fatal("Kimi stream must stay cancellable and have a separate 30-second upstream wait")
 	}
 }
 
 func TestKimiRetriesOnlyBeforeStreaming(t *testing.T) {
 	for _, status := range []int{401, 403, 429, 500, 503} {
-		if !canRetryKimiUpstream(attemptOutcome{Status: status}) || canRetryKimiUpstream(attemptOutcome{Status: status, Done: true}) {
+		if !canRetryWithinQueueBudget(attemptOutcome{Status: status}) || canRetryWithinQueueBudget(attemptOutcome{Status: status, Done: true}) {
 			t.Fatalf("unexpected retry behavior for %d", status)
 		}
 	}
-	if canRetryKimiUpstream(attemptOutcome{Status: 400}) ||
-		canRetryKimiUpstream(attemptOutcome{Status: 503, ErrorCode: "upstream_queue_timeout"}) {
+	if canRetryWithinQueueBudget(attemptOutcome{Status: 400}) ||
+		canRetryWithinQueueBudget(attemptOutcome{Status: 503, ErrorCode: "upstream_queue_timeout"}) {
 		t.Fatal("request rejection and expired queue wait must not rotate keys")
 	}
 }

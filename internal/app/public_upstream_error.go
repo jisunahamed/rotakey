@@ -22,7 +22,7 @@ func (s *Server) writeResourceUpstreamError(w http.ResponseWriter, r *http.Reque
 func publicUpstreamError(status int, reason string) (code, message string) {
 	switch {
 	case status == 503 && reason == "upstream_queue_timeout":
-		return "upstream_queue_timeout", errKimiQueueBudget.Error()
+		return "upstream_queue_timeout", errUpstreamQueueBudget.Error()
 	case status == 503 && reason == "upstream_queue_saturated":
 		return "upstream_queue_saturated", "The upstream service is busy. Try again shortly."
 	case status == 429:
@@ -43,9 +43,10 @@ const publicStreamErrorMessage = "The upstream service returned an error after t
 // Inspect original SSE before passing it here. This reader changes only error
 // events, preserves arbitrary JSON numbers, and doesn't buffer the whole stream.
 type publicErrorStream struct {
-	reader  *bufio.Reader
-	pending []byte
-	err     error
+	hideUsage, skipSeparator bool
+	reader                   *bufio.Reader
+	pending                  []byte
+	err                      error
 }
 
 func newPublicErrorStream(source io.Reader) *publicErrorStream {
@@ -56,7 +57,7 @@ func (s *publicErrorStream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if len(s.pending) == 0 && s.err == nil {
+	for len(s.pending) == 0 && s.err == nil {
 		line, err := s.reader.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
 			line = append([]byte(nil), line...)
@@ -71,6 +72,14 @@ func (s *publicErrorStream) Read(p []byte) (int, error) {
 			}
 		}
 		s.pending, s.err = sanitizeUpstreamEvent(line), err
+		if s.hideUsage {
+			if s.skipSeparator && len(bytes.TrimSpace(s.pending)) == 0 {
+				s.pending = nil
+				s.skipSeparator = false
+				continue
+			}
+			s.pending, s.skipSeparator = privateUsageLine(s.pending)
+		}
 	}
 	if len(s.pending) == 0 {
 		return 0, s.err

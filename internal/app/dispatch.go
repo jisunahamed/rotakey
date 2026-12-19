@@ -62,6 +62,7 @@ type dispatchState struct {
 
 // upstreamPlan is one candidate's translated view of the public request.
 type upstreamPlan struct {
+	PrivateUsage     bool
 	NativeOpenRouter bool
 	ContentType      string
 	Recovered        bool
@@ -284,6 +285,9 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 		reasoningEndpoint = "messages"
 	}
 	applyReasoningControl(payload, req.Public, route, reasoningEndpoint)
+	if isNVIDIAGLMFlash(route, plan.Path) {
+		applyGLMDefaults(payload, &plan)
+	}
 	plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload, route.Model.StripParameters)...)
 	plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload, s.learnedCompatibilityParameters(ctx, route.Model.ID))...)
 	plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload, state.Removed)...)

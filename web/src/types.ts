@@ -329,6 +329,14 @@ export type RequestLog = {
     stream?: boolean;
     retryable: boolean;
     duration_ms: number;
+    stream_timing?: {
+      headers_ms: number;
+      reasoning_ms?: number;
+      text_ms?: number;
+      tool_ms?: number;
+      finish?: string;
+      output_reported: boolean;
+    };
     removed_parameters?: string[];
     replaced_parameters?: Record<string, string>;
     switched_endpoint?: string;

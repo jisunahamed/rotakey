@@ -9,6 +9,7 @@ import (
 // Observe upstream SSE without buffering the response or changing its bytes.
 // Usage and mid-stream errors must reach accounting even when capture is off.
 type streamEvidenceReader struct {
+	timing        *StreamTiming
 	source        io.Reader
 	secret        []byte
 	line          []byte
@@ -44,6 +45,9 @@ func (r *streamEvidenceReader) observe(line []byte) {
 	if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(text, "data:"))), &chunk) != nil {
 		return
 	}
+	if r.timing != nil {
+		r.timing.observe(chunk)
+	}
 	if chunk["error"] != nil || chunk["type"] == "error" || chunk["type"] == "response.failed" {
 		r.errorCode = "upstream_stream_error"
 		r.errorMessage = upstreamErrorMessage([]byte(strings.TrimSpace(strings.TrimPrefix(text, "data:"))), r.secret)
@@ -65,6 +69,9 @@ func (r *streamEvidenceReader) observe(line []byte) {
 			r.input = max(numberAsInt64(usage["prompt_tokens"]), numberAsInt64(usage["input_tokens"])) + numberAsInt64(usage["cache_creation_input_tokens"]) + numberAsInt64(usage["cache_read_input_tokens"])
 		}
 		if usage["completion_tokens"] != nil || usage["output_tokens"] != nil {
+			if r.timing != nil {
+				r.timing.OutputReported = true
+			}
 			r.output = max(numberAsInt64(usage["completion_tokens"]), numberAsInt64(usage["output_tokens"]))
 		}
 	}

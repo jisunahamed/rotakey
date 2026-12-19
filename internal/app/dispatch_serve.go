@@ -278,8 +278,8 @@ func (s *Server) servePooled(
 	repeatedFailures := map[string]int{}
 	repairCandidateKey := ""
 	waitingProviderID := ""
-	var kimiDeadline time.Time
-	kimiRetryProvider := ""
+	var queueDeadline time.Time
+	queueRetryProvider := ""
 	compatibilityRetriesRemaining := 2
 	maxAttempts := min(12, len(candidates)+compatibilityRetriesRemaining+3)
 	attempts := make([]AttemptRecord, 0, maxAttempts)
@@ -313,25 +313,25 @@ func (s *Server) servePooled(
 			preparedPlans[c.Route.Model.ID] = recovery.prepare(c.Route, plans[c.Route.Model.ID])
 		}
 		selectionCtx, cancelSelection := retryContext, func() {}
-		retryingKimi := kimiRetryProvider != ""
+		retryingWithinBudget := queueRetryProvider != ""
 		selectionCandidates := candidates
-		if retryingKimi {
-			selectionCtx, cancelSelection = context.WithDeadline(retryContext, kimiDeadline)
+		if retryingWithinBudget {
+			selectionCtx, cancelSelection = context.WithDeadline(retryContext, queueDeadline)
 			selectionCandidates = nil
 			for _, candidate := range candidates {
-				if candidate.Route.Provider.ID == kimiRetryProvider {
+				if candidate.Route.Provider.ID == queueRetryProvider {
 					selectionCandidates = append(selectionCandidates, candidate)
 				}
 			}
-			waitingProviderID = kimiRetryProvider
-			kimiRetryProvider = ""
+			waitingProviderID = queueRetryProvider
+			queueRetryProvider = ""
 		}
 		selected, reserved, routing, selectErr := s.selectQueuedCandidate(selectionCtx, req, selectionCandidates, planTokenCosts(preparedPlans), skipped, forcedCredential, waitingProviderID)
 		cancelSelection()
 		waitingProviderID = ""
 		decisions = append(decisions, routing...)
-		if retryingKimi && r.Context().Err() == nil && (errors.Is(selectErr, context.DeadlineExceeded) || (selectErr == nil && selected == nil)) {
-			if !time.Now().Before(kimiDeadline) {
+		if retryingWithinBudget && r.Context().Err() == nil && (errors.Is(selectErr, context.DeadlineExceeded) || (selectErr == nil && selected == nil)) {
+			if !time.Now().Before(queueDeadline) {
 				result.Status, result.ErrorCode = http.StatusServiceUnavailable, "upstream_queue_timeout"
 			}
 			break
@@ -414,14 +414,17 @@ func (s *Server) servePooled(
 			continue
 		}
 
-		isKimi := isNVIDIAKimiChat(candidate.Route, plan.Path)
-		attemptCtx, cancelAttempt := inferenceAttemptContext(retryContext, candidate.Route.Provider, executionStream, isKimi)
+		glmFlash := isNVIDIAGLMFlash(candidate.Route, plan.Path)
+		boundedQueue := isNVIDIAKimiChat(candidate.Route, plan.Path) || glmFlash
+		attemptCtx, cancelAttempt := inferenceAttemptContext(retryContext, candidate.Route.Provider, executionStream, boundedQueue)
 		attemptCtx = context.WithValue(attemptCtx, admissionHeldKey{}, true)
-		if isKimi {
-			if kimiDeadline.IsZero() {
-				kimiDeadline = time.Now().Add(kimiNVIDIAQueueBudget)
+		if boundedQueue {
+			if queueDeadline.IsZero() {
+				queueDeadline = time.Now().Add(upstreamQueueBudget)
 			}
-			attemptCtx = context.WithValue(attemptCtx, kimiQueueDeadlineKey{}, kimiDeadline)
+			// GLM can take several minutes to send headers even for successful
+			// calls. Limit retry starts without cutting a pending response short.
+			attemptCtx = context.WithValue(attemptCtx, queueDeadlineKey{}, queueDeadline)
 		}
 		stopLeaseWatch := make(chan struct{})
 		go func() {
@@ -469,10 +472,19 @@ func (s *Server) servePooled(
 			outcome.ErrorMessage = "Client disconnected or cancelled before the full response was delivered. Partial output may have been sent."
 			outcome.Done = true
 		}
-		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
-		if isKimi && forcedCredential == "" && canRetryKimiUpstream(outcome) && time.Now().Before(kimiDeadline) {
+		if glmFlash && !outcome.Done && !time.Now().Before(queueDeadline) {
+			outcome.Record.Retryable = false
 			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
-			kimiRetryProvider = candidate.Route.Provider.ID
+			attempts = append(attempts, outcome.Record)
+			result.Status, result.ErrorCode, result.ErrorMessage = outcome.Status, outcome.ErrorCode, outcome.ErrorMessage
+			result.UpstreamRequestID = outcome.UpstreamRequestID
+			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
+			break
+		}
+		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
+		if boundedQueue && forcedCredential == "" && canRetryWithinQueueBudget(outcome) && time.Now().Before(queueDeadline) {
+			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
+			queueRetryProvider = candidate.Route.Provider.ID
 			for _, other := range candidates {
 				if other.Credential.ID == candidate.Credential.ID {
 					skipped[other.key()] = true
@@ -484,7 +496,7 @@ func (s *Server) servePooled(
 			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
 			continue
 		}
-		if !isKimi && !outcome.Done && !queueEnded &&
+		if !boundedQueue && !outcome.Done && !queueEnded &&
 			(outcome.Status == 429 || outcome.Record.Error == "rate_limit_exceeded") {
 			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
 			// Capacity waits do not spend the failure retry budget, but outbound
@@ -775,7 +787,17 @@ func (s *Server) runAttempt(
 		forwardAnthropicHeaders(upstreamRequest.Header, r.Header)
 	}
 	attemptStarted := time.Now()
-	deadline, _ := retryContext.Value(kimiQueueDeadlineKey{}).(time.Time)
+	deadline, _ := retryContext.Value(queueDeadlineKey{}).(time.Time)
+	glmFlash := isNVIDIAGLMFlash(candidate.Route, plan.Path)
+	if glmFlash && !deadline.IsZero() {
+		if !attemptStarted.Before(deadline) {
+			_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
+			record.Error, record.ErrorMessage = "upstream_queue_timeout", "The retry window elapsed before another attempt could start."
+			return attemptOutcome{Status: http.StatusServiceUnavailable, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage}
+		}
+		deadline = attemptStarted.Add(providerRetryTimeout(candidate.Route.Provider, req.Stream))
+		s.updateActiveRequest(req.RequestID, func(log *RequestLog) { log.WaitReason = "Waiting for upstream headers" })
+	}
 	response, finishRequest, requestErr := doBeforeUpstreamDeadline(client, upstreamRequest, deadline)
 	defer finishRequest()
 	if plan.NativeOpenRouter {
@@ -793,8 +815,12 @@ func (s *Server) runAttempt(
 			record.ErrorMessage = "Caller disconnected before upstream response headers arrived."
 			return attemptOutcome{Done: true, Status: 499, Record: record, ErrorCode: "cancelled", ErrorMessage: record.ErrorMessage}
 		}
-		if errors.Is(requestErr, errKimiQueueBudget) {
-			record.Error, record.ErrorMessage = "upstream_queue_timeout", errKimiQueueBudget.Error()
+		if errors.Is(requestErr, errUpstreamQueueBudget) {
+			if glmFlash {
+				record.Error, record.ErrorMessage, record.Retryable = "upstream_timeout", "Upstream headers did not arrive within the configured timeout.", false
+				return attemptOutcome{Status: http.StatusGatewayTimeout, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage}
+			}
+			record.Error, record.ErrorMessage = "upstream_queue_timeout", errUpstreamQueueBudget.Error()
 			return attemptOutcome{Status: http.StatusServiceUnavailable, Record: record, ErrorCode: record.Error, ErrorMessage: record.ErrorMessage}
 		}
 		s.markCredentialFailure(r.Context(), credential.ID, 0, 0)
@@ -805,6 +831,12 @@ func (s *Server) runAttempt(
 	}
 	record.DurationMS = time.Since(attemptStarted).Milliseconds()
 	record.StatusCode = response.StatusCode
+	if req.Stream && response.StatusCode == http.StatusOK && glmFlash && !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+		id := req.RequestID
+		phase := func(label string) { s.updateActiveRequest(id, func(log *RequestLog) { log.WaitReason = label }) }
+		phase("Headers received, waiting for stream data")
+		record.StreamTiming = &StreamTiming{started: attemptStarted, HeadersMS: record.DurationMS, phase: phase}
+	}
 	upstreamRequestID := valueOr(response.Header.Get("Request-Id"), response.Header.Get("X-Request-Id"))
 
 	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnprocessableEntity {
@@ -1166,8 +1198,10 @@ func (s *Server) streamAttempt(
 		}
 	}
 
-	evidence := &streamEvidenceReader{source: source, secret: candidate.Credential.Secret}
-	source = newPublicErrorStream(evidence)
+	evidence := &streamEvidenceReader{source: source, secret: candidate.Credential.Secret, timing: record.StreamTiming}
+	publicStream := newPublicErrorStream(evidence)
+	publicStream.hideUsage = plan.PrivateUsage
+	source = publicStream
 	var (
 		streamCode          string
 		streamErr           error
@@ -1206,6 +1240,9 @@ func (s *Server) streamAttempt(
 	}
 
 	if evidence != nil {
+		if record.StreamTiming != nil {
+			record.StreamTiming.phase = nil
+		}
 		if evidence.hasUsage {
 			inputTokens, outputTokens = evidence.input, evidence.output
 		}
