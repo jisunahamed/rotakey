@@ -145,7 +145,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 					addAnthropicModelFacts(info, route.Model)
 				}
 				if prices != nil {
-					info["pricing"] = prices[route.Model.ID]
+					addDealModelInfo(info, route.Model, prices[route.Model.ID])
 				}
 				data = append(data, info)
 				continue
@@ -157,7 +157,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 				"reasoning_levels": metadata["reasoning_levels"], "type": metadata["type"],
 			}
 			if prices != nil {
-				info["pricing"] = prices[route.Model.ID]
+				addDealModelInfo(info, route.Model, prices[route.Model.ID])
 			}
 			data = append(data, info)
 		}
@@ -210,7 +210,7 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "pricing_unavailable", "Prices unavailable.")
 			return
 		}
-		info["pricing"] = p
+		addDealModelInfo(info, route.Model, p)
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	writeJSON(w, 200, info)

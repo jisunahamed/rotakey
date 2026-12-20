@@ -53,7 +53,7 @@ export function DealRates({provider, onRefresh, notify}: {provider:Provider;onRe
     return ()=>{active=false;};
   },[refresh,provider.models.length]);
   const model=provider.models.find(m=>m.id===selected);
-  const shown=provider.models.filter(m=>m.public_alias.toLowerCase().includes(query.trim().toLowerCase()));
+  const shown=provider.models.filter(m=>[m.public_alias,m.capability_profile?.display_name].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
   const priced=provider.models.filter(m=>rates?.[m.id]).length;
   return <details className="deal-rates" open={!!rates && priced<provider.models.length}>
     <summary><Tags size={16}/> Deal pricing <small>{rates ? priced + " / " + provider.models.length + " priced" : "Load rates"}</small></summary>
@@ -64,8 +64,8 @@ export function DealRates({provider, onRefresh, notify}: {provider:Provider;onRe
     {rates && shown.map(m=>{
       const p=rates[m.id];
       return <button key={m.id} type="button" onClick={()=>setSelected(m.id)}>
-        <code>{m.public_alias}</code>
-        <span>{p ? "$"+p.input_per_million_usd+" in Â· $"+p.output_per_million_usd+" out / 1M"+(p.request_usd?" Â· $"+p.request_usd+" / call":"") : "Set price"}</span>
+        <span><strong>{m.capability_profile?.display_name}</strong><br /><code>{m.public_alias}</code></span>
+        <span>{p ? "$"+p.input_per_million_usd+" in Â· $"+p.output_per_million_usd+" out / 1M"+(p.request_usd?" Â· $"+p.request_usd+" / "+(m.capability_profile?.qubax_unit === "image" ? "image" : "call"):"") : "Set price"}</span>
       </button>;
     })}
     </div>
@@ -93,13 +93,14 @@ function PriceEditor({model,price,onClose,onSave}:{model:ModelRoute;price?:Price
   }
   const fields=(value:Price,update:(value:Price)=>void)=><FieldPair columns={3}>
     {(["input_per_million_usd","output_per_million_usd","request_usd"] as const).map((k,i)=>
-      <Field key={k} label={["Input / 1M","Output / 1M","Per request"][i]}>
+      <Field key={k} label={["Input / 1M","Output / 1M",model.capability_profile?.qubax_unit === "image" ? "Per image" : "Per request"][i]}>
         <input required type="number" step="0.000001" min="0" value={Number.isNaN(value[k])?"":value[k]} onChange={e=>update({...value,[k]:e.target.valueAsNumber})}/>
       </Field>)}
   </FieldPair>;
   return <Sheet title={model.public_alias} eyebrow="Deal pricing Â· USD" onClose={onClose}>
     <form onSubmit={e=>{e.preventDefault();void save();}}>
       <FieldStack>
+        <QubaxCatalogDetails model={model} />
         <strong>Supplier cost after discount Â· private</strong>{fields(buy,setBuy)}
         <strong>Customer price after discount Â· published</strong>{fields(sell,setSell)}
         <p>Enter final USD amounts. Use zero for units that do not apply.</p>
@@ -109,4 +110,26 @@ function PriceEditor({model,price,onClose,onSave}:{model:ModelRoute;price?:Price
       </FieldStack>
     </form>
   </Sheet>;
+}
+
+
+function QubaxCatalogDetails({ model }: { model: ModelRoute }) {
+  const profile = model.capability_profile ?? {};
+  if (!profile.qubax_catalog) return null;
+  let catalog: Record<string, unknown>;
+  try { catalog = JSON.parse(profile.qubax_catalog); } catch { return null; }
+  const summary = (catalog.pricing_summary ?? {}) as Record<string, number | null>;
+  const rows = [
+    ["Input / 1M tokens", "prompt_per_1m", "benchmark_prompt_per_1m", "input_discount_pct"],
+    ["Output / 1M tokens", "completion_per_1m", "benchmark_completion_per_1m", "output_discount_pct"],
+    ["Per " + (catalog.media_unit ?? "unit"), "sell_per_unit", "benchmark_per_unit", "unit_discount_pct"],
+  ].filter(([, , regular, discount]) => (summary[regular] ?? 0) > 0 || summary[discount] != null);
+  return <section>
+    <h3>{profile.display_name} · Qubax catalog</h3>
+    <p>{model.public_alias} · Context {Number(catalog.context_length || 0).toLocaleString()} · Max output {Number(catalog.max_output_length || 0).toLocaleString()}</p>
+    <p>Input {String(catalog.input_modalities ?? "—")} · Output {String(catalog.output_modalities ?? "—")}</p>
+    <p>Discounted capacity in USD {String(catalog.discounted_liquidity_usd ?? "—")} · Discounted offers {String(catalog.discounted_offer_count ?? "—")}</p>
+    {rows.map(([label,rate,regular,discount]) => <p key={label}>{label} · Qubax {summary[rate] == null ? "—" : "$" + summary[rate]} · Benchmark {summary[regular] == null ? "—" : "$" + summary[regular]} · Discount {summary[discount] == null ? "—" : summary[discount] + "%"}</p>)}
+    <details><summary>Full capabilities, limits and source pricing</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(catalog, null, 2)}</pre></details>
+  </section>;
 }

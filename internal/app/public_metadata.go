@@ -53,6 +53,9 @@ func modelCapabilities(route routeRuntime) map[string]any {
 			endpoints = append(endpoints, "/v1/"+endpoint)
 		}
 	}
+	if isDealQubaxImage(route, dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: "images/generations"}) {
+		endpoints = append(endpoints, "/v1/images/generations")
+	}
 	if isOpenRouterProvider(route.Provider) {
 		for _, endpoint := range []string{"images", "videos", "rerank", "audio/transcriptions", "audio/speech", "alpha/decisions", "alpha/extractions"} {
 			if openRouterSupports(route, dispatchRequest{PublicMode: messageModeOpenRouter, Endpoint: endpoint}) {
@@ -168,7 +171,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "pricing_unavailable", "Prices unavailable.")
 			return
 		}
-		envelope["pricing"] = price
+		addDealModelInfo(envelope, routes[0].Model, price)
 		writeJSON(w, 200, envelope)
 		return
 	}

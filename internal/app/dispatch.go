@@ -143,6 +143,12 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 	if isOpenRouterProvider(route.Provider) {
 		return s.openRouterPlan(ctx, req, route)
 	}
+	if s.owner != nil && isDealQubaxImage(route, req) {
+		payload := cloneRequest(req.Public)
+		payload["model"] = route.Model.UpstreamModel
+		encoded, err := json.Marshal(payload)
+		return upstreamPlan{Payload: payload, Encoded: encoded, Path: "/images/generations", Format: "openai", ContentType: "application/json"}, err
+	}
 	if state.Scoped != nil {
 		scope := state.Scoped[route.Model.ID]
 		state.Removed, state.Replaced, state.RemovedItemFields = scope.Removed, scope.Replaced, scope.Items

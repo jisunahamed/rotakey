@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -72,6 +73,7 @@ func (s *Server) openDeal(ctx context.Context) (*Server, error) {
 	mux.Handle("PUT /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	mux.Handle("DELETE /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	d.registerInferenceRoutes(mux)
+	mux.Handle("POST /v1/images/generations", d.requireGatewayKey(http.HandlerFunc(d.handleOpenRouterInference)))
 	d.handler = d.requestIDMiddleware(d.securityHeaders(d.recoverMiddleware(mux)))
 	ok = true
 	return d, nil
@@ -183,4 +185,24 @@ func (s *Server) handleDealPrices(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(ctx, adminIDFromContext(ctx), "pricing.save", "model", id, map[string]any{"buy": b, "sell": p})
 	writeJSON(w, 200, p)
+}
+
+func isDealQubaxImage(route routeRuntime, req dispatchRequest) bool {
+	if req.PublicMode != messageModeOpenRouter || req.Endpoint != "images/generations" ||
+		route.Model.CapabilityProfile["qubax_unit"] != "image" {
+		return false
+	}
+	u, err := url.Parse(route.Provider.BaseURL)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), "api.qubax.ai")
+}
+
+func addDealModelInfo(info map[string]any, model ModelRoute, price dealPrice) {
+	if name := model.CapabilityProfile["display_name"]; name != "" {
+		info["display_name"] = name
+	}
+	if model.CapabilityProfile["qubax_unit"] == "image" {
+		info["pricing"] = map[string]any{"unit": "image", "unit_usd": price.Request}
+	} else {
+		info["pricing"] = price
+	}
 }

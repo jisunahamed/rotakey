@@ -23,7 +23,7 @@ const messageModeOpenRouter = "openrouter_native"
 
 func isInferencePath(path string) bool {
 	switch path {
-	case "/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/responses/compact", "/v1/embeddings", "/v1/images", "/v1/videos", "/v1/rerank", "/v1/batches", "/alpha/decisions", "/alpha/extractions", "/api/admin/playground/run":
+	case "/v1/images/generations", "/v1/messages", "/v1/chat/completions", "/v1/responses", "/v1/responses/compact", "/v1/embeddings", "/v1/images", "/v1/videos", "/v1/rerank", "/v1/batches", "/alpha/decisions", "/alpha/extractions", "/api/admin/playground/run":
 		return true
 	}
 	return isAudioPath(path)
@@ -239,12 +239,12 @@ func (s *Server) handleNativeOpenRouter(w http.ResponseWriter, r *http.Request, 
 	req.Stream, _ = payload["stream"].(bool)
 	usable := []routeRuntime{}
 	for _, route := range routes {
-		if isOpenRouterProvider(route.Provider) && openRouterSupports(route, req) {
+		if (isOpenRouterProvider(route.Provider) && openRouterSupports(route, req)) || (s.owner != nil && isDealQubaxImage(route, req)) {
 			usable = append(usable, route)
 		}
 	}
 	if len(usable) == 0 {
-		writeError(w, 400, "unsupported_endpoint", "No OpenRouter route supports this model and endpoint; refresh its catalog.")
+		writeError(w, 400, "unsupported_endpoint", "No configured route supports this model and endpoint.")
 		return
 	}
 	s.beginActiveRequest(req.RequestID, endpoint, req.Started)
