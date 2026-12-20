@@ -87,7 +87,13 @@ func qubaxSyncModel(raw, market json.RawMessage, observed time.Time) (qubaxSyncR
 	delete(snapshot, "description")
 	snapshot["captured_at"], _ = json.Marshal(observed)
 	snapshot["source"], _ = json.Marshal(qubaxBase + "/models")
+	var marketSummary struct {
+		Discount float64 `json:"discount_pct"`
+	}
 	if market != nil {
+		if err := json.Unmarshal(market, &marketSummary); err != nil {
+			return qubaxSyncRow{}, fmt.Errorf("invalid market data for %s: %w", m.ID, err)
+		}
 		snapshot["market"] = market
 	}
 	data, err := json.Marshal(snapshot)
@@ -104,7 +110,7 @@ func qubaxSyncModel(raw, market json.RawMessage, observed time.Time) (qubaxSyncR
 		row.Input, row.Output, row.Request = 0, 0, p.Unit
 	}
 	available := *m.Ready && (row.Chat || row.Embeddings || image) &&
-		(p.InputDiscount > 0 || p.OutputDiscount > 0 || p.UnitDiscount > 0) &&
+		(p.InputDiscount > 0 || p.OutputDiscount > 0 || p.UnitDiscount > 0 || marketSummary.Discount > 0) &&
 		row.Input >= 0 && row.Output >= 0 && row.Request >= 0 && row.Input+row.Output+row.Request >= 0.000001
 	row.Profile = map[string]string{
 		"display_name": m.Name, "qubax_catalog": string(data), "qubax_unit": m.Unit, "qubax_available": "false",

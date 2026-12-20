@@ -10,11 +10,13 @@ import (
 
 type dealCatalogSource struct {
 	Market *struct {
-		Price  *float64 `json:"price"`
-		Input  *float64 `json:"input_per_1m"`
-		Output *float64 `json:"output_per_1m"`
-		Unit   *string  `json:"unit"`
-		Change *float64 `json:"change_24h_pct"`
+		Price     *float64 `json:"price"`
+		Input     *float64 `json:"input_per_1m"`
+		Output    *float64 `json:"output_per_1m"`
+		Unit      *string  `json:"unit"`
+		Change    *float64 `json:"change_24h_pct"`
+		Discount  *float64 `json:"discount_pct"`
+		Benchmark *float64 `json:"benchmark"`
 	} `json:"market"`
 	CapturedAt           string          `json:"captured_at"`
 	Capabilities         json.RawMessage `json:"capabilities"`
