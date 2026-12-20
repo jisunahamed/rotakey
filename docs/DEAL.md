@@ -36,3 +36,5 @@ The customer rate for a successful request is the per-request amount plus each t
 **Deal → Requests** shows only Deal traffic. Deal has its own provider records, aliases, fallback mappings, supplier keys, logs and gateway key. Identical aliases in the regular and Deal catalogs resolve independently.
 
 A dedicated PostgreSQL schema uses the primary schema name followed by `_deal`. Include it in database backups. The database account needs permission to create this schema on initial setup. A full database dump includes both schemas.
+
+For the catalog endpoint and Torve integration, see [Deal catalog integration](DEAL-CATALOG-INTEGRATION.md).

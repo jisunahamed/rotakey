@@ -93,6 +93,26 @@ func TestIntegrationDeal(t *testing.T) {
 			t.Fatal(body)
 		}
 	}
+	get("gw_test", "/v1/deal/catalog", 401)
+	get("deal_bad", "/v1/deal/catalog", 401)
+	source := map[string]string{
+		"context_window": "1000000", "max_output_tokens": "131072", "tools": "supported",
+		"qubax_catalog": `{"capabilities":{"tools":true},"pricing_summary":{"benchmark_prompt_per_1m":1,"input_discount_pct":85},"discounted_liquidity_usd":1234,"supplier_secret":"private marker"}`,
+	}
+	if _, err := d.db.Exec(ctx, "UPDATE model_routes SET capability_profile=$1 WHERE id='only'", source); err != nil {
+		t.Fatal(err)
+	}
+	body := get("deal_test", "/v1/deal/catalog", 200)
+	for _, want := range []string{`"count":2`, `"id":"discount"`, `"context_window":1000000`, `"tool_calling":"supported"`, `"customer_discount_pct":{"input":75`, `"source_discount_pct":{"input":85`, `"discounted_capacity_usd":1234`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %s in %s", want, body)
+		}
+	}
+	for _, hidden := range []string{"regular", "private marker", "0.123456", "supplier_secret"} {
+		if strings.Contains(body, hidden) {
+			t.Fatalf("private data in catalog: %s", hidden)
+		}
+	}
 	get("gw_test", "/v1/models/discount", 404)
 	get("deal_test", "/v1/models/regular", 404)
 	for _, srv := range []*Server{s, d} {

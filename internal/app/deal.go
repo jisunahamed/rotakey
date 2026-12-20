@@ -73,6 +73,7 @@ func (s *Server) openDeal(ctx context.Context) (*Server, error) {
 	mux.Handle("PUT /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	mux.Handle("DELETE /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	d.registerInferenceRoutes(mux)
+	mux.Handle("GET /v1/deal/catalog", d.requireGatewayKey(http.HandlerFunc(d.handleDealCatalog)))
 	mux.Handle("POST /v1/images/generations", d.requireGatewayKey(http.HandlerFunc(d.handleOpenRouterInference)))
 	d.handler = d.requestIDMiddleware(d.securityHeaders(d.recoverMiddleware(mux)))
 	ok = true
@@ -93,6 +94,9 @@ func (s *Server) requestServer(r *http.Request) *Server {
 	if path, ok := strings.CutPrefix(r.URL.Path, "/api/deal/"); ok {
 		r.URL.Path = "/api/admin/" + path
 		r.URL.RawPath = ""
+		return s.deal
+	}
+	if r.URL.Path == "/v1/deal/catalog" {
 		return s.deal
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/alpha/") {
