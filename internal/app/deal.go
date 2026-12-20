@@ -63,7 +63,21 @@ func (s *Server) openDeal(ctx context.Context) (*Server, error) {
  output_usd numeric(16,6) NOT NULL CHECK(output_usd>=0),
  request_usd numeric(16,6) NOT NULL CHECK(request_usd>=0),
  CHECK(input_usd+output_usd+request_usd>0)
- );`); err != nil {
+ );
+ CREATE TABLE IF NOT EXISTS deal_price_overrides (
+   model_id text PRIMARY KEY REFERENCES model_routes(id) ON DELETE CASCADE
+ );
+ CREATE TABLE IF NOT EXISTS deal_sync (
+   id integer PRIMARY KEY CHECK(id=1),
+   source_count integer NOT NULL DEFAULT 0,
+   checked_at timestamptz,
+   last_attempt_at timestamptz,
+   revision bigint NOT NULL DEFAULT 0,
+   delivered_revision bigint NOT NULL DEFAULT 0,
+   next_attempt_at timestamptz NOT NULL DEFAULT now(),
+   last_status integer
+ );
+ INSERT INTO deal_sync(id) VALUES(1) ON CONFLICT DO NOTHING;`); err != nil {
 		return nil, err
 	}
 	d := &Server{owner: s, db: pool, cfg: s.cfg, redis: s.redis, limiter: s.limiter, vault: s.vault, logger: s.logger, repairWorkers: s.repairWorkers}
@@ -82,7 +96,7 @@ func (s *Server) openDeal(ctx context.Context) (*Server, error) {
 
 func (s *Server) eligibleRoutes() string {
 	if s.owner != nil {
-		return routeFilter + " AND EXISTS (SELECT 1 FROM deal_prices dp WHERE dp.model_id=m.id) "
+		return routeFilter + " AND m.capability_profile->>'qubax_available' IS DISTINCT FROM 'false' AND EXISTS (SELECT 1 FROM deal_prices dp WHERE dp.model_id=m.id) "
 	}
 	return routeFilter
 }
@@ -146,7 +160,22 @@ func (s *Server) handleDealPrices(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if r.Method == "DELETE" {
-		if _, err := s.db.Exec(ctx, "DELETE FROM deal_prices WHERE model_id=$1", id); err != nil {
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			writeError(w, 503, "pricing_unavailable", "Could not withdraw price.")
+			return
+		}
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('deal-qubax-catalog'))"); err != nil {
+			writeError(w, 503, "pricing_unavailable", "Could not lock Deal pricing.")
+			return
+		}
+
+		_, err = tx.Exec(ctx, "INSERT INTO deal_price_overrides SELECT id FROM model_routes WHERE id=$1 ON CONFLICT DO NOTHING", id)
+		if err == nil {
+			_, err = tx.Exec(ctx, "DELETE FROM deal_prices WHERE model_id=$1", id)
+		}
+		if err != nil || tx.Commit(ctx) != nil {
 			writeError(w, 503, "pricing_unavailable", "Could not withdraw price.")
 			return
 		}
@@ -173,6 +202,11 @@ func (s *Server) handleDealPrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('deal-qubax-catalog'))"); err != nil {
+		writeError(w, 503, "pricing_unavailable", "Could not lock Deal pricing.")
+		return
+	}
+
 	b, p := input.Buy, input.Sell
 	var updated string
 	err = tx.QueryRow(ctx, `UPDATE model_routes SET input_cost_per_million_usd=$2,output_cost_per_million_usd=$3, request_cost_usd=NULLIF($4::numeric,0),updated_at=now() WHERE id=$1 RETURNING id`, id, b.Input, b.Output, b.Request).Scan(&updated)
@@ -182,6 +216,9 @@ func (s *Server) handleDealPrices(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `INSERT INTO deal_prices(model_id,input_usd,output_usd,request_usd) VALUES($1,$2,$3,$4) ON CONFLICT(model_id) DO UPDATE SET input_usd=excluded.input_usd,output_usd=excluded.output_usd,request_usd=excluded.request_usd`, id, p.Input, p.Output, p.Request)
+	}
+	if err == nil {
+		_, err = tx.Exec(ctx, "INSERT INTO deal_price_overrides(model_id) VALUES($1) ON CONFLICT DO NOTHING", id)
 	}
 	if err != nil || tx.Commit(ctx) != nil {
 		writeError(w, 400, "invalid_price", "Could not save pricing. Use up to six decimal places.")

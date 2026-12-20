@@ -9,6 +9,13 @@ import (
 )
 
 type dealCatalogSource struct {
+	Market *struct {
+		Price  *float64 `json:"price"`
+		Input  *float64 `json:"input_per_1m"`
+		Output *float64 `json:"output_per_1m"`
+		Unit   *string  `json:"unit"`
+		Change *float64 `json:"change_24h_pct"`
+	} `json:"market"`
 	CapturedAt           string          `json:"captured_at"`
 	Capabilities         json.RawMessage `json:"capabilities"`
 	SupportedParameters  []string        `json:"supported_parameters"`
@@ -56,6 +63,9 @@ func dealCatalogModel(route routeRuntime, price dealPrice) map[string]any {
 	var source dealCatalogSource
 	if json.Unmarshal([]byte(profile["qubax_catalog"]), &source) == nil {
 		info["catalog_observed_at"] = source.CapturedAt
+		if source.Market != nil {
+			info["market"] = source.Market
+		}
 		info["source_capabilities"] = source.Capabilities
 		info["supported_parameters"] = source.SupportedParameters
 		info["supported_sampling_parameters"] = source.SamplingParameters
@@ -142,5 +152,11 @@ func (s *Server) handleDealCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, dealCatalogModel(route, price))
 	}
-	writeJSON(w, 200, map[string]any{"object": "list", "schema_version": 1, "generated_at": time.Now().UTC(), "count": len(data), "data": data})
+	var revision int64
+	var checked *time.Time
+	if err := s.db.QueryRow(ctx, "SELECT revision,checked_at FROM deal_sync WHERE id=1").Scan(&revision, &checked); err != nil {
+		writeError(w, 503, "catalog_unavailable", "Deal catalog is unavailable.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"object": "list", "schema_version": 1, "generated_at": time.Now().UTC(), "count": len(data), "data": data, "revision": revision, "checked_at": checked})
 }

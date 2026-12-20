@@ -238,10 +238,6 @@ func (s *Server) deliverCatalogWebhooks(ctx context.Context) {
 }
 
 func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhookDelivery, catalog partnerCatalog, verify bool) (int, bool) {
-	secret, err := s.vault.Decrypt(delivery.secret)
-	if err != nil {
-		return 0, false
-	}
 	eventID := catalogWebhookEventID(delivery.business, catalog)
 	body := encodeBusinessJSON(map[string]any{
 		"type": "catalog.updated", "event_id": eventID,
@@ -250,6 +246,14 @@ func (s *Server) sendCatalogWebhook(ctx context.Context, delivery catalogWebhook
 		"details_checked_at": catalog.DetailsCheckedAt,
 		"catalog_path":       "/v1/catalog/models", "changes": catalog.Changes,
 	})
+	return s.sendSignedCatalogEvent(ctx, delivery, eventID, body, verify)
+}
+
+func (s *Server) sendSignedCatalogEvent(ctx context.Context, delivery catalogWebhookDelivery, eventID string, body []byte, verify bool) (int, bool) {
+	secret, err := s.vault.Decrypt(delivery.secret)
+	if err != nil {
+		return 0, false
+	}
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	signature := hmac.New(sha256.New, secret)
 	_, _ = signature.Write([]byte(timestamp + "."))

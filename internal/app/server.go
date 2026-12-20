@@ -80,6 +80,7 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 		return nil, err
 	}
 	go server.deal.retentionLoop(ctx)
+	go server.dealSyncLoop(ctx)
 	go server.retentionLoop(ctx)
 	go server.driveBackupLoop(ctx)
 	go server.openRouterLoop(ctx)

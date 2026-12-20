@@ -93,3 +93,30 @@ curl --fail-with-body --silent --show-error \
   -H 'Content-Type: application/json' \
   -d '{"model":"deal/glm-5.4","messages":[{"role":"user","content":"Hello"}],"stream":false}'
 ```
+
+## Hourly Deal updates and Torve webhook
+
+Rotakey checks Qubax once per hour. It combines the supplier catalog and the public market feed. For models managed by Qubax, the next successful check updates the model details, supplier rate, benchmark and market data. It updates the customer rate from the catalog by default and preserves a customer rate saved manually by an operator. An operator withdrawal remains in force. A model drops out of the API when the supplier removes it, marks it unavailable, stops publishing a qualifying discount, or has no supported Rotakey endpoint and positive rate. If it qualifies again it can reappear under the same ID. An invalid or suspiciously incomplete feed leaves the last successful catalog in place.
+
+The GET response keeps schema version 1 and adds a numeric `revision`, `checked_at` (UTC time of the last successful supplier check), and optional per-model `market`. Market `price` is the lowest advertised offer. Token models also report `input_per_1m` and `output_per_1m` where present. Media rates carry `unit`. `change_24h_pct` is the market price movement. Use `pricing` for the Torve customer price.
+
+Rotakey sends this notification to the existing Torve Business catalog receiver after every successful supplier check.
+
+```json
+{
+  "type": "catalog.updated",
+  "scope": "deal",
+  "event_id": "business-id:deal:17:1760000000000000000",
+  "business_id": "business-id",
+  "revision": "17",
+  "checked_at": "2026-12-12T12:00:00Z",
+  "catalog_path": "/v1/deal/catalog"
+}
+```
+
+1. Validate `X-Rotakey-Timestamp` and `X-Rotakey-Signature` using the existing Business secret and the raw body. The signature is `sha256=` followed by the hex HMAC-SHA256 of `timestamp + "." + raw_body`.
+2. For `scope: "deal"`, fetch `GET /v1/deal/catalog` with the Deal key from your backend. Save this catalog separately from Business. Compare the GET revision as a number. A delayed notification can lead to a newer GET revision.
+3. Atomically replace the Deal model list after validating the full response. Drop or deactivate absent IDs. Keep the last valid snapshot on error.
+4. After saving, return HTTP 200 with `{"ok":true,"eventId":"<event_id>"}`. A repeated event already applied gets the same acknowledgement. Rotakey retries an unacknowledged revision after five minutes. A newer successful refresh supersedes older pending notifications.
+
+The previous GET integration continues to work. If your webhook handler currently only imports Business, add the Deal branch above. Hourly GET polling also works as a fallback.
