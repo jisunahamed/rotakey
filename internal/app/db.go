@@ -271,7 +271,7 @@ func (s *Server) loadRoutes(ctx context.Context, alias string) ([]routeRuntime, 
 		SELECT `+routeColumns+`
 		FROM model_routes m
 		JOIN providers p ON p.id = m.provider_id
-		WHERE m.public_alias = $1 AND `+routeFilter+`
+		WHERE m.public_alias = $1 AND `+s.eligibleRoutes()+`
 		ORDER BY m.created_at, m.id
 	`, alias)
 	if err != nil {
@@ -420,6 +420,10 @@ func (s *Server) settings(ctx context.Context) (AppSettings, []byte, error) {
 }
 
 func (s *Server) audit(ctx context.Context, adminID, action, resourceType, resourceID string, detail map[string]any) {
+	if s.owner != nil {
+		s.owner.audit(ctx, adminID, "deal."+action, resourceType, resourceID, detail)
+		return
+	}
 	id, err := newID("aud")
 	if err != nil {
 		return

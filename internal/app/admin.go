@@ -1694,7 +1694,12 @@ func (s *Server) handleLogBodies(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRotateGatewayKey(w http.ResponseWriter, r *http.Request) {
-	key, err := randomToken("gw_", 32)
+	keyPrefix := "gw_"
+	if s.owner != nil {
+		keyPrefix = dealKeyPrefix
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	key, err := randomToken(keyPrefix, 32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "rotation_failed", "Gateway key could not be generated.")
 		return

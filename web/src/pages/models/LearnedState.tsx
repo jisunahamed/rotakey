@@ -20,7 +20,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useProviderAPI } from "../../lib/deal";
 import { learnedFactSentence } from "../../lib/copy";
 import { errorMessage, formatDuration } from "../../lib/format";
 import type { LearnedFact } from "../../types";
@@ -35,6 +35,7 @@ export function LearnedState({
   alias: string;
   notify: (message: string, tone?: "success" | "danger") => void;
 }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   const [facts, setFacts] = useState<LearnedFact[] | null>(null);
   const [failed, setFailed] = useState("");

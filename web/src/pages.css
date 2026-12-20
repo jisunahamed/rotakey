@@ -5523,3 +5523,36 @@ fieldset legend {
     transition: none !important;
   }
 }
+
+.deal-rates {
+  padding: var(--space-5) var(--space-6);
+  margin-block: var(--space-5);
+  border: 1px solid var(--edge-strong);
+  background: var(--surface-sunken);
+}
+.deal-rates summary, .deal-price-list button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  cursor: pointer;
+  color: var(--text-strong);
+}
+.deal-rates summary { font-weight: 600; }
+.deal-rates summary small, .deal-price-list span { margin-left: auto; }
+.deal-rates p, .deal-rates small, .deal-price-list span {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.deal-rates p { margin-block: var(--space-4); }
+.deal-price-list { max-height: 260px; overflow: auto; }
+.deal-price-list button {
+  padding: var(--space-4) var(--space-2);
+  width: 100%;
+  flex-wrap: wrap;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--edge);
+}
+.deal-price-list code { overflow-wrap: anywhere; }
+.deal-price-list button:hover { background: var(--surface-raised); }

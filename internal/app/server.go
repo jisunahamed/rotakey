@@ -23,6 +23,7 @@ import (
 var webFiles embed.FS
 
 type Server struct {
+	deal, owner    *Server
 	codingProxyMu  sync.Mutex
 	cfg            Config
 	db             *pgxpool.Pool
@@ -68,11 +69,17 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 		limiter: newLimiter(redisClient), logger: logger,
 		repairWorkers: make(chan struct{}, 4),
 	}
+	server.deal, err = server.openDeal(ctx)
+	if err != nil {
+		server.Close()
+		return nil, err
+	}
 	server.handler = server.routes()
 	if err := server.refreshNvidiaFacts(ctx); err != nil {
 		server.Close()
 		return nil, err
 	}
+	go server.deal.retentionLoop(ctx)
 	go server.retentionLoop(ctx)
 	go server.driveBackupLoop(ctx)
 	go server.openRouterLoop(ctx)
@@ -83,6 +90,9 @@ func NewServer(ctx context.Context, cfg Config, logger *slog.Logger) (*Server, e
 }
 
 func (s *Server) Close() {
+	if s.deal != nil {
+		s.deal.db.Close()
+	}
 	s.db.Close()
 	_ = s.redis.Close()
 }
@@ -93,7 +103,8 @@ func (s *Server) Handler() http.Handler {
 		if inference || strings.HasPrefix(r.URL.Path, "/business/") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		}
-		s.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), admissionServerKey{}, s)))
+		target := s.requestServer(r)
+		target.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), admissionServerKey{}, target)))
 	})
 }
 
@@ -108,25 +119,8 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/auth/session", s.requireAdmin(http.HandlerFunc(s.handleSession)))
 	mux.Handle("POST /api/auth/logout", s.requireAdmin(http.HandlerFunc(s.handleLogout)))
 
-	mux.Handle("GET /v1/models", s.requireGatewayKey(http.HandlerFunc(s.handleModels)))
-	mux.Handle("GET /v1/models/{id...}", s.requireGatewayKey(http.HandlerFunc(s.handleModel)))
-	mux.Handle("GET /v1/requests/{id}/usage", s.requireGatewayKey(http.HandlerFunc(s.handleRequestUsage)))
+	s.registerInferenceRoutes(mux)
 	mux.Handle("GET /v1/codex/manifest", s.requireGatewayKey(http.HandlerFunc(s.handleCodexManifest)))
-	mux.Handle("POST /v1/chat/completions", s.requireGatewayKey(http.HandlerFunc(s.handleChatCompletions)))
-	for _, endpoint := range []string{"transcriptions", "translations", "speech"} {
-		mux.Handle("POST /v1/audio/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleAudio)))
-	}
-	mux.Handle("POST /v1/embeddings", s.requireGatewayKey(http.HandlerFunc(s.handleEmbeddings)))
-	for _, endpoint := range []string{"images", "videos", "rerank"} {
-		mux.Handle("POST /v1/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
-	}
-	for _, endpoint := range []string{"decisions", "extractions"} {
-		mux.Handle("POST /alpha/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
-	}
-	mux.Handle("POST /v1/responses", s.requireGatewayKey(http.HandlerFunc(s.handleResponses)))
-	mux.Handle("POST /v1/responses/compact", s.requireGatewayKey(http.HandlerFunc(s.handleResponsesCompact)))
-	mux.Handle("POST /v1/messages", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicMessages)))
-	mux.Handle("POST /v1/messages/count_tokens", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicCountTokens)))
 	mux.Handle("POST /v1/messages/batches", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchCreate)))
 	mux.Handle("GET /v1/messages/batches", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchList)))
 	mux.Handle("GET /v1/messages/batches/{id}", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicBatchGet)))
@@ -375,4 +369,26 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{
 		"error": map[string]any{"message": message, "type": code, "code": code},
 	})
+}
+
+func (s *Server) registerInferenceRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /v1/models", s.requireGatewayKey(http.HandlerFunc(s.handleModels)))
+	mux.Handle("GET /v1/models/{id...}", s.requireGatewayKey(http.HandlerFunc(s.handleModel)))
+	mux.Handle("GET /v1/requests/{id}/usage", s.requireGatewayKey(http.HandlerFunc(s.handleRequestUsage)))
+
+	mux.Handle("POST /v1/chat/completions", s.requireGatewayKey(http.HandlerFunc(s.handleChatCompletions)))
+	for _, endpoint := range []string{"transcriptions", "translations", "speech"} {
+		mux.Handle("POST /v1/audio/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleAudio)))
+	}
+	mux.Handle("POST /v1/embeddings", s.requireGatewayKey(http.HandlerFunc(s.handleEmbeddings)))
+	for _, endpoint := range []string{"images", "videos", "rerank"} {
+		mux.Handle("POST /v1/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
+	}
+	for _, endpoint := range []string{"decisions", "extractions"} {
+		mux.Handle("POST /alpha/"+endpoint, s.requireGatewayKey(http.HandlerFunc(s.handleOpenRouterInference)))
+	}
+	mux.Handle("POST /v1/responses", s.requireGatewayKey(http.HandlerFunc(s.handleResponses)))
+	mux.Handle("POST /v1/responses/compact", s.requireGatewayKey(http.HandlerFunc(s.handleResponsesCompact)))
+	mux.Handle("POST /v1/messages", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicMessages)))
+	mux.Handle("POST /v1/messages/count_tokens", s.requireGatewayKey(http.HandlerFunc(s.handleAnthropicCountTokens)))
 }

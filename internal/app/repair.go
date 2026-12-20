@@ -123,7 +123,7 @@ func (s *Server) repairPolicy(ctx context.Context) RepairPolicy {
 }
 
 func (s *Server) repairRoute(ctx context.Context, id string) (routeRuntime, error) {
-	return scanRoute(s.db.QueryRow(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.id=$1 AND `+routeFilter, id))
+	return scanRoute(s.db.QueryRow(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.id=$1 AND `+s.eligibleRoutes(), id))
 }
 
 func (s *Server) handleRepairPolicy(w http.ResponseWriter, r *http.Request) {

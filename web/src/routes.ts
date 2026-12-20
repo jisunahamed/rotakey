@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Building2, CircleGauge, Database, FileClock, FlaskConical, KeyRound, Route, Settings } from "lucide-react";
+import { Tags, Building2, CircleGauge, Database, FileClock, FlaskConical, KeyRound, Route, Settings } from "lucide-react";
 
 /** Every destination the console serves. The slug in the address bar and the word
  *  in the rail are the same word — three of the seven used to disagree, so
@@ -10,6 +10,7 @@ export type Page =
   | "requests"
   | "providers"
   | "business"
+  | "deal"
   | "models"
   | "playground"
   | "connect"
@@ -41,6 +42,7 @@ export const pages: readonly PageMeta[] = [
   { id: "overview", label: "Overview", summary: "What is ready now, and what it cost", group: "operate", icon: CircleGauge, aliases: "dashboard home status health spend cost usage" },
   { id: "requests", label: "Requests", summary: "Every request and why it went the way it did", group: "operate", icon: FileClock, aliases: "logs history traffic errors latency" },
   { id: "providers", label: "Providers", summary: "Upstream accounts and their API keys", group: "configure", icon: Database, aliases: "upstream accounts credentials keys base url" },
+  { id: "deal", label: "Deal", summary: "Discounted models and a separate gateway key", group: "configure", icon: Tags, aliases: "pricing discount dealers suppliers paid rates" },
   { id: "business", label: "Business", summary: "Partner workspaces and customer keys", group: "configure", icon: Building2, aliases: "Torve OpenRouter users accounts management" },
   { id: "models", label: "Models", summary: "The model names your callers ask for", group: "configure", icon: Route, aliases: "routes aliases limits capabilities" },
   { id: "playground", label: "Playground", summary: "Send a prompt through the gateway", group: "use", icon: FlaskConical, aliases: "chat test prompt try" },

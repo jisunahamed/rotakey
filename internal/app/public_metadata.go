@@ -158,6 +158,20 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	envelope := capabilityEnvelope(alias, routes)
+	if s.owner != nil {
+		// The supplier profile can include native prices. Deal publishes only the
+		// negotiated customer rates and common capabilities.
+		delete(envelope, "routes")
+		prices, e := s.dealPrices(r.Context())
+		price, ok := prices[routes[0].Model.ID]
+		if e != nil || !ok {
+			writeError(w, 503, "pricing_unavailable", "Prices unavailable.")
+			return
+		}
+		envelope["pricing"] = price
+		writeJSON(w, 200, envelope)
+		return
+	}
 	for i, route := range routes {
 		if isOpenRouterProvider(route.Provider) {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -183,19 +197,21 @@ func publicUsage(log RequestLog, pending bool) map[string]any {
 func (s *Server) handleRequestUsage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	w.Header().Set("Cache-Control", "no-store")
-	if usage, ok := s.openRouterPublicUsage(r.Context(), id); ok {
-		if active, ok := s.activeRequests.Load(id); ok {
-			usage["final"] = false
-			if log, ok := active.(RequestLog); ok {
-				usage["state"] = log.State
+	if s.owner == nil {
+		if usage, ok := s.openRouterPublicUsage(r.Context(), id); ok {
+			if active, ok := s.activeRequests.Load(id); ok {
+				usage["final"] = false
+				if log, ok := active.(RequestLog); ok {
+					usage["state"] = log.State
+				}
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, 202, usage)
+				return
 			}
-			w.Header().Set("Retry-After", "1")
-			writeJSON(w, 202, usage)
+			usage["final"] = true
+			writeJSON(w, 200, usage)
 			return
 		}
-		usage["final"] = true
-		writeJSON(w, 200, usage)
-		return
 	}
 	if active, ok := s.activeRequests.Load(id); ok {
 		if log, ok := active.(RequestLog); ok {

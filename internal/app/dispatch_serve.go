@@ -23,7 +23,7 @@ func (s *Server) resolveUnconfiguredRoutes(ctx context.Context, alias string, mo
 		primary := routes[0]
 		// An explicit provider alias remains first. Only identical upstream model
 		// identifiers qualify as fallback; different models are never substituted.
-		rows, queryErr := s.db.Query(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.upstream_model=$1 AND m.id<>$2 AND `+routeFilter+` ORDER BY m.created_at,m.id`, primary.Model.UpstreamModel, primary.Model.ID)
+		rows, queryErr := s.db.Query(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.upstream_model=$1 AND m.id<>$2 AND `+s.eligibleRoutes()+` ORDER BY m.created_at,m.id`, primary.Model.UpstreamModel, primary.Model.ID)
 		if queryErr != nil {
 			return []routeRuntime{primary}, nil
 		}

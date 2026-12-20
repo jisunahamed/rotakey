@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useDeal } from "./deal";
 import { api } from "../api";
 import { type ModelRoute, type RoutingMode, type Settings } from "../types";
 
@@ -25,6 +26,7 @@ export function publishRoutingMode(mode: RoutingMode) {
 }
 
 export function useRoutingMode(): RoutingMode {
+  const deal = useDeal();
   const [mode, setMode] = useState<RoutingMode>(routingModeCache ?? "provider");
   useEffect(() => {
     routingModeSubscribers.add(setMode);
@@ -38,7 +40,7 @@ export function useRoutingMode(): RoutingMode {
     }
     return () => { routingModeSubscribers.delete(setMode); };
   }, []);
-  return mode;
+  return deal ? "provider" : mode;
 }
 
 export function defaultPublicAlias(providerSlug: string, upstreamModel: string, mode: RoutingMode = "provider") {

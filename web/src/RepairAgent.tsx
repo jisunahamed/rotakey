@@ -1,3 +1,4 @@
+import { useProviderAPI } from "./lib/deal";
 import { useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, Bot, CheckCircle2, ChevronDown, CircleOff, Eye, RefreshCw, Save, ShieldCheck, Wrench } from "lucide-react";
 import { api } from "./api";
@@ -279,6 +280,7 @@ function attemptResult(status: string) {
 }
 
 export function RepairHistory({ requestID, providers }: { requestID?: string; providers?: Provider[] }) {
+  const api = useProviderAPI();
   const [items, setItems] = useState<Incident[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {

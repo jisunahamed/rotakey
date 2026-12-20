@@ -162,7 +162,7 @@ func (s *Server) refreshAdmissionCandidates(ctx context.Context, candidates []ro
 			old[c.Route.Model.ID] = c
 		}
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.id=ANY($1) AND `+routeFilter+` ORDER BY array_position($1::text[],m.id)`, ids)
+	rows, err := s.db.Query(ctx, `SELECT `+routeColumns+` FROM model_routes m JOIN providers p ON p.id=m.provider_id WHERE m.id=ANY($1) AND `+s.eligibleRoutes()+` ORDER BY array_position($1::text[],m.id)`, ids)
 	if err != nil {
 		return nil, err
 	}

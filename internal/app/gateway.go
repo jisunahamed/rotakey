@@ -90,17 +90,26 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	query := `
 		SELECT m.public_alias, m.created_at
 		FROM model_routes m JOIN providers p ON p.id=m.provider_id
-		WHERE ` + routeFilter + `
+		WHERE ` + s.eligibleRoutes() + `
 		ORDER BY m.public_alias
 	`
 	if normalizeRoutingMode(settings.RoutingMode) == routingModeModel {
 		query = `
 			SELECT m.public_alias, MIN(m.created_at)
 			FROM model_routes m JOIN providers p ON p.id=m.provider_id
-			WHERE ` + routeFilter + `
+			WHERE ` + s.eligibleRoutes() + `
 			GROUP BY m.public_alias
 			ORDER BY m.public_alias
 		`
+	}
+	var prices map[string]dealPrice
+	if s.owner != nil {
+		prices, err = s.dealPrices(r.Context())
+		if err != nil {
+			writeError(w, 503, "models_unavailable", "Prices unavailable.")
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	rows, err := s.db.Query(r.Context(), query)
 	if err != nil {
@@ -114,8 +123,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		var created time.Time
 		if rows.Scan(&alias, &created) == nil {
 			metadata := map[string]any{}
-			if route, routeErr := s.loadRoute(r.Context(), alias); routeErr == nil {
+			route, routeErr := s.loadRoute(r.Context(), alias)
+			if routeErr == nil {
 				metadata = publicModelMetadata(route.Model)
+			}
+			if prices != nil {
+				if _, ok := prices[route.Model.ID]; !ok || routeErr != nil {
+					continue
+				}
 			}
 			// The dispatcher translates every eligible OpenAI and Anthropic route
 			// into the caller's protocol. Hiding chat-only routes from Anthropic
@@ -126,18 +141,25 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 				}
 				discoveryID := anthropicDiscoveryModelID(alias)
 				info := map[string]any{"id": discoveryID, "type": "model", "display_name": alias, "created_at": created.UTC().Format(time.RFC3339)}
-				if route, err := s.loadRoute(r.Context(), alias); err == nil {
+				if routeErr == nil {
 					addAnthropicModelFacts(info, route.Model)
+				}
+				if prices != nil {
+					info["pricing"] = prices[route.Model.ID]
 				}
 				data = append(data, info)
 				continue
 			}
-			data = append(data, map[string]any{
+			info := map[string]any{
 				"capabilities_url": "/v1/models/" + url.PathEscape(alias) + "/capabilities",
 				"id":               alias, "object": "model", "created": created.Unix(), "owned_by": "rotakey",
 				"context_window": metadata["context_window"], "capabilities": metadata["capabilities"],
 				"reasoning_levels": metadata["reasoning_levels"], "type": metadata["type"],
-			})
+			}
+			if prices != nil {
+				info["pricing"] = prices[route.Model.ID]
+			}
+			data = append(data, info)
 		}
 	}
 	if isAnthropicRequest(r) {
@@ -167,20 +189,31 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 		writeProtocolError(w, r, http.StatusNotFound, "not_found_error", "The requested model alias is not enabled.")
 		return
 	}
+	var info map[string]any
 	if isAnthropicRequest(r) {
-		info := map[string]any{
+		info = map[string]any{
 			"id": anthropicDiscoveryModelID(route.Model.PublicAlias), "type": "model", "display_name": route.Model.PublicAlias,
 			"created_at": route.Model.CreatedAt.UTC().Format(time.RFC3339),
 		}
 		addAnthropicModelFacts(info, route.Model)
-		writeJSON(w, http.StatusOK, info)
-		return
+	} else {
+		info = map[string]any{
+			"id": route.Model.PublicAlias, "object": "model", "created": route.Model.CreatedAt.Unix(), "owned_by": "rotakey",
+			"context_window": publicModelMetadata(route.Model)["context_window"], "capabilities": publicModelMetadata(route.Model)["capabilities"],
+			"reasoning_levels": modelReasoningLevels(route.Model),
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": route.Model.PublicAlias, "object": "model", "created": route.Model.CreatedAt.Unix(), "owned_by": "rotakey",
-		"context_window": publicModelMetadata(route.Model)["context_window"], "capabilities": publicModelMetadata(route.Model)["capabilities"],
-		"reasoning_levels": modelReasoningLevels(route.Model),
-	})
+	if s.owner != nil {
+		prices, e := s.dealPrices(r.Context())
+		p, ok := prices[route.Model.ID]
+		if e != nil || !ok {
+			writeError(w, 503, "pricing_unavailable", "Prices unavailable.")
+			return
+		}
+		info["pricing"] = p
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	writeJSON(w, 200, info)
 }
 
 func publicModelMetadata(model ModelRoute) map[string]any {

@@ -13,7 +13,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
-import { api } from "../../api";
+import { useDeal, useProviderAPI } from "../../lib/deal";
 import { deleteRouteQuestion } from "../../lib/copy";
 import { errorMessage } from "../../lib/format";
 import { useRoutingMode } from "../../lib/routing-mode";
@@ -75,6 +75,7 @@ function RouteFields({
   // and a reply limit of 0 is a route that answers with nothing.
   const [limit, setLimit] = useState(String(value.default_max_output_tokens));
   useEffect(() => setLimit(String(value.default_max_output_tokens)), [value.default_max_output_tokens]);
+  const deal = useDeal();
   const audioType = value.type?.startsWith("audio_") ? value.type :
     /^(whisper-large-v3(-turbo)?|whisper-1)$/.test(value.upstream_model) ? "audio_transcription" :
     value.upstream_model.startsWith("canopylabs/orpheus-") ? "audio_speech" : "";
@@ -137,6 +138,7 @@ function RouteFields({
         limit before the request goes out.
       </p>
 
+      {deal ? <p className="mdl-form__note">Set supplier costs and customer prices in Deal pricing after saving this route.</p> : <>
       <FieldPair columns={3}>
         <Field label="Input price" hint="USD per million tokens">
           <input
@@ -175,7 +177,7 @@ function RouteFields({
       <p className="mdl-form__note">
         Prices are what the spend figures on Overview are worked out from. Leave them at 0 and Rotakey counts tokens
         without costing them.
-      </p>
+      </p></>}
 
       <Field label="Model API" hint="audio models use dedicated audio endpoints">
         <select value={audioType} onChange={(event) => onChange({
@@ -279,6 +281,7 @@ export function RouteSheet({
   onComplete: (message: string) => void;
   notify: (message: string, tone?: "success" | "danger") => void;
 }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   const routingMode = useRoutingMode();
   const [chosenID, setChosenID] = useState(providerID);

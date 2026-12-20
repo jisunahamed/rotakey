@@ -27,6 +27,8 @@ import {
   Wrench,
   X
 } from "lucide-react";
+import { DealAccess, DealRates } from "./Deal";
+import { DealScope, useProviderAPI, useDeal } from "./lib/deal";
 import { api, setCSRF } from "./api";
 import { LoginScreen, SetupScreen } from "./auth";
 import { clipboardBlocked, copyText } from "./clipboard";
@@ -598,6 +600,7 @@ function App() {
               <>
                 {route.page === "overview" && <><OverviewPage navigate={navigate} notify={notify} /><RepairMetrics /></>}
                 {route.page === "providers" && <ProvidersPage notify={notify} />}
+                {route.page === "deal" && <DealScope.Provider value={true}><DealPage notify={notify} /></DealScope.Provider>}
                 {route.page === "business" && <BusinessPage notify={notify} />}
                 {route.page === "models" && <ModelsPage navigate={navigate} notify={notify} />}
                 {route.page === "playground" && <PlaygroundPage navigate={navigate} notify={notify} />}
@@ -1419,10 +1422,19 @@ function LiveResetTime({ value }: { value: string }) {
   return <time dateTime={value}>{formatResetTime(value, now)}</time>;
 }
 
-function ProvidersPage({ notify }: { notify: (message: string, tone?: "success" | "danger") => void }) {
+function DealPage({notify}: {notify: (message: string, tone?: "success" | "danger") => void}) {
+  const [view,setView] = useURLState("view");
+  return view === "requests"
+    ? <LogsPage onBack={() => setView("")} />
+    : <ProvidersPage notify={notify} onRequests={() => setView("requests")} />;
+}
+
+function ProvidersPage({ notify, onRequests }: { onRequests?: () => void; notify: (message: string, tone?: "success" | "danger") => void }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   const listKeys = useListKeys();
   const [providers, setProviders] = useState<Provider[]>([]);
+  const deal = useDeal();
   // The open provider is held in the address bar, so a reload or a link pasted to
   // someone else comes back to the same one.
   const [selectedID, setSelectedID] = useURLState("provider");
@@ -1575,9 +1587,9 @@ function ProvidersPage({ notify }: { notify: (message: string, tone?: "success" 
     <div className="resource-page provider-page">
       <PageHeader
         eyebrow="Upstream setup"
-        title="Providers"
-        description="Setup stays provider-wise. Every application still calls one model-wise gateway."
-        actions={<Button onClick={() => setPanel({ type: "wizard" })}><Plus size={15} aria-hidden="true" /> Add provider</Button>}
+        title={deal ? "Deal" : "Providers"}
+        description={deal ? "Use the Deal key on /v1 for discounted models. Set rates inside each provider." : "Setup stays provider-wise. Every application still calls one model-wise gateway."}
+        actions={<div className="button-row">{deal && <><Button variant="quiet" onClick={onRequests}>Requests</Button><DealAccess notify={notify} /></>}<Button onClick={() => setPanel({ type: "wizard" })}><Plus size={15} aria-hidden="true" /> Add provider</Button></div>}
       />
       {/* On a failed first load the empty state below already carries the message
           and the retry, so the banner would say the same thing twice. It appears
@@ -1668,7 +1680,7 @@ function ProvidersPage({ notify }: { notify: (message: string, tone?: "success" 
                     disabled={testing}
                     onClick={() => {
                       setTesting(true);
-                      void testProvider(selected, notify).finally(() => setTesting(false));
+                      void testProvider(selected, notify, api).finally(() => setTesting(false));
                     }}
                   ><Activity size={15} aria-hidden="true" /> {testing ? "Checking…" : "Check every key"}</Button>
                   <Button variant="quiet" onClick={() => setPanel({ type: "provider", providerID: selected.id })}>Edit</Button>
@@ -1714,6 +1726,7 @@ function ProvidersPage({ notify }: { notify: (message: string, tone?: "success" 
                 <span><strong>{selected.queued_requests ?? 0}</strong> queued</span>
               </div>
               <ProviderCapacityStrip provider={selected} />
+              {deal && selected.models.length > 0 && <DealRates key={selected.id} provider={selected} onRefresh={() => void load()} notify={notify} />}
               <Rotor
                 keys={selected.credentials.map((credential) => ({
                   id: credential.id,
@@ -1938,6 +1951,7 @@ function ProviderPowerButton({
   onDone: (message: string) => void;
   notify: (message: string, tone?: "success" | "danger") => void;
 }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   const [busy, setBusy] = useState(false);
   const turningOff = provider.enabled;
@@ -2008,6 +2022,7 @@ function UnusableKeysNotice({
   notify: (message: string, tone?: "success" | "danger") => void;
   onDone: () => void;
 }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   // Its own flag, not the inspector's provider-level `deleting`: the two buttons
   // sit side by side and sharing one would disable the wrong control.
@@ -2092,9 +2107,9 @@ function UnusableKeysNotice({
   );
 }
 
-async function testProvider(provider: Pick<Provider, "id">, notify: (message: string, tone?: "success" | "danger") => void) {
+async function testProvider(provider: Pick<Provider, "id">, notify: (message: string, tone?: "success" | "danger") => void, request = api) {
   try {
-    const result = await api<{ ok: boolean; valid: number; total: number }>(`/api/admin/providers/${provider.id}/test`, { method: "POST" });
+    const result = await request<{ ok: boolean; valid: number; total: number }>(`/api/admin/providers/${provider.id}/test`, { method: "POST" });
     notify(
       result.ok ? `${result.valid} of ${result.total} API keys passed the check.` : `${result.total - result.valid} of ${result.total} API keys need attention.`,
       result.ok ? "success" : "danger"
@@ -2105,6 +2120,7 @@ async function testProvider(provider: Pick<Provider, "id">, notify: (message: st
 }
 
 function ProviderWizard({ providers, onClose, onComplete }: { providers: Provider[]; onClose: () => void; onComplete: (message: string) => void }) {
+  const api = useProviderAPI();
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -2637,6 +2653,7 @@ function ProviderFields({ value, onChange, existingKeys }: { value: ProviderDraf
 }
 
 function ProviderForm({ provider, providers, onClose, onComplete, notify }: { provider: Provider; providers: Provider[]; onClose: () => void; onComplete: (message: string) => void; notify: (message: string, tone?: "success" | "danger") => void }) {
+  const api = useProviderAPI();
   // The panel reads its provider out of the list that reloads every ten seconds,
   // so recomputing the baseline on every render made an unrelated upstream change
   // — a health check, a request counter — read as unsaved local edits: the discard
@@ -2732,6 +2749,7 @@ function CredentialBatchForm({ provider, onClose, onComplete, onRefresh, notify 
   onRefresh: () => void;
   notify: (message: string, tone?: "success" | "danger") => void;
 }) {
+  const api = useProviderAPI();
   const [keyText, setKeyText] = useState("");
   const [checkProtocol, setCheckProtocol] = useState(true);
   const [firstIsPrimary, setFirstIsPrimary] = useState(false);
@@ -2931,6 +2949,7 @@ function CredentialBatchForm({ provider, onClose, onComplete, onRefresh, notify 
 }
 
 function CredentialForm({ provider, knownRoutes, credential, onClose, onComplete, onRefresh, notify }: { provider: Provider; knownRoutes: ModelRoute[]; credential?: Credential; onClose: () => void; onComplete: (message: string) => void; onRefresh: () => void; notify: (message: string, tone?: "success" | "danger") => void }) {
+  const api = useProviderAPI();
   const ask = useConfirm();
   const [label, setLabel] = useState(credential?.label ?? "");
   const [secret, setSecret] = useState("");
@@ -3316,6 +3335,7 @@ function CredentialBalanceFields({ credential, balance, onBalanceChange, resetSp
 }
 
 function ModelImportForm({ provider, knownRoutes, onClose, onComplete, notify }: { provider: Provider; knownRoutes: ModelRoute[]; onClose: () => void; onComplete: (message: string) => void; notify: (message: string, tone?: "success" | "danger") => void }) {
+  const api = useProviderAPI();
   const [inspection, setInspection] = useState<CredentialInspection | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [removedIDs, setRemovedIDs] = useState<Set<string>>(() => new Set());
@@ -3605,7 +3625,9 @@ const statusPresets: ReadonlyArray<readonly [string, string]> = [
   ["errors", "Errors"]
 ];
 
-function LogsPage() {
+function LogsPage({onBack}: {onBack?: () => void} = {}) {
+  const api = useProviderAPI();
+  const deal = useDeal();
   const listKeys = useListKeys();
   const filterField = useRef<HTMLInputElement | null>(null);
   useFilterHotkey(filterField);
@@ -3735,7 +3757,7 @@ function LogsPage() {
 
   return (
     <div className="resource-page log-page">
-      <PageHeader eyebrow="Live request evidence" title="Requests" description="Running requests update every two seconds. Completed metadata is retained; bodies appear only where encrypted capture is enabled." actions={<Button variant="quiet" onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" /> Refresh</Button>} />
+      <PageHeader eyebrow="Live request evidence" title={deal ? "Deal requests" : "Requests"} description="Running requests update every two seconds. Completed metadata is retained; bodies appear only where encrypted capture is enabled." actions={<div className="button-row">{deal && <Button variant="quiet" onClick={onBack}>Deal providers</Button>}<Button variant="quiet" onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" /> Refresh</Button></div>} />
       {error && (
         <InlineNotice tone="danger">
           {error} The list keeps retrying every two seconds.{" "}
@@ -3859,7 +3881,7 @@ function LogsPage() {
             )}
             {selected.state === "queued" ? <InlineNotice>Queued · position {selected.queue_position ?? "—"} · {selected.wait_reason ?? "waiting for capacity"}. Waited {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s. Runs automatically unless the client cancels.</InlineNotice> : selected.running ? <InlineNotice>{selected.wait_reason || "Request is running"}. This inspector will switch to the final status automatically.</InlineNotice> : selected.status_code >= 400 && <LogDiagnosis log={selected} />}
             {(selected.queue_wait_ms ?? 0) > 0 && <p>Queue wait: {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s · Processing: {(Math.max(0, selected.latency_ms - (selected.queue_wait_ms ?? 0)) / 1000).toFixed(1)}s</p>}
-            <OpenRouterUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} />
+            {!deal && <OpenRouterUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} />}
             <RepairHistory requestID={selected.request_id} />
             <section className={`inspector-disclosure log-disclosure${attemptsOpen ? " is-open" : ""}`}>
               <button type="button" onClick={() => setAttemptsOpen((current) => !current)} aria-expanded={attemptsOpen}><ChevronDown size={14} aria-hidden="true" /><span><strong>Routing attempts</strong><small>{selected.attempts.length} recorded</small></span></button>
