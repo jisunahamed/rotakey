@@ -396,3 +396,21 @@ func TestResponsesEndpointPreferredSurvivesARestart(t *testing.T) {
 		t.Fatal("the preference outlived the route edit that should have cleared it")
 	}
 }
+
+func TestNVIDIADeploymentFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		message string
+		want    string
+	}{
+		{400, "Function id 'test': DEGRADED function cannot be invoked", "upstream_deployment_degraded"},
+		{410, "The model 'test' has reached its end of life on 2026-12-15 and is no longer available.", "upstream_deployment_retired"},
+		{400, "Invalid user message", ""},
+		{410, "The resource is no longer available", ""},
+	} {
+		got, hold := nvidiaDeploymentFailure(tc.status, tc.message)
+		if got != tc.want || (hold > 0) != (tc.want != "") {
+			t.Fatalf("%s: got %q hold %v", tc.message, got, hold)
+		}
+	}
+}

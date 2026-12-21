@@ -197,6 +197,10 @@ func (rs *repairSession) handle(ctx context.Context, candidate *routeCandidate, 
 	if len(incident.Error) > 4000 {
 		incident.Error = incident.Error[:4000]
 	}
+	if deploymentFailureCode(outcome.Record.Error) {
+		incident.Status = "waiting_for_provider_recovery"
+		return false
+	}
 	if credentialIndependentFailure(outcome.Status, incident.Error) {
 		// Provider launch flags/templates cannot be repaired with a paid model
 		// diagnosis or another key. Preserve evidence for the provider operator.

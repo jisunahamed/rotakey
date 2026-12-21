@@ -234,6 +234,12 @@ func (s *Server) servePooled(
 		return
 	}
 
+	candidates = s.excludeUnavailableDeployments(r.Context(), candidates)
+	if len(candidates) == 0 {
+		s.rejectPool(w, r, req, primary, http.StatusServiceUnavailable, "upstream_unavailable", upstreamUnavailableMessage)
+		return
+	}
+
 	// Both learned endpoint facts are loaded for every public protocol. A provider
 	// that answered 404 at /responses within the last day is not asked again, and
 	// one that rejected Chat Completions by naming /responses starts there instead
@@ -354,7 +360,7 @@ func (s *Server) servePooled(
 			return
 		}
 		if selected == nil {
-			if result.ErrorCode == "upstream_queue_saturated" {
+			if result.ErrorCode == "upstream_queue_saturated" || result.ErrorCode == "upstream_unavailable" {
 				break
 			}
 			// An out-of-credit pool is not a rate limit: retrying cannot help, so it
@@ -481,8 +487,16 @@ func (s *Server) servePooled(
 			result.Response, result.Truncated = outcome.ResponseBody, outcome.Truncated
 			break
 		}
+		deploymentEnded := deploymentFailureCode(outcome.Record.Error)
+		if deploymentEnded {
+			for _, other := range candidates {
+				if deploymentKey(other.Route) == deploymentKey(candidate.Route) {
+					skipped[other.key()] = true
+				}
+			}
+		}
 		queueEnded := outcome.ErrorCode == "upstream_queue_saturated" || outcome.ErrorCode == "upstream_queue_timeout"
-		if boundedQueue && forcedCredential == "" && canRetryWithinQueueBudget(outcome) && time.Now().Before(queueDeadline) {
+		if boundedQueue && forcedCredential == "" && !deploymentEnded && canRetryWithinQueueBudget(outcome) && time.Now().Before(queueDeadline) {
 			recovery.handle(retryContext, &candidate, plan, &outcome, clients, false)
 			queueRetryProvider = candidate.Route.Provider.ID
 			for _, other := range candidates {
@@ -535,7 +549,7 @@ func (s *Server) servePooled(
 			decisions = append(decisions, RoutingDecision{CredentialID: candidate.Credential.ID, CredentialLabel: candidate.Credential.Label, Reason: "repeated_upstream_failure", Scope: "model", Limit: 2, Used: 2})
 		}
 		if recovery.handle(retryContext, &candidate, plan, &outcome, clients,
-			!plan.NativeOpenRouter && !queueEnded && !configuredFailover && !repeatedFailure) {
+			!plan.NativeOpenRouter && !deploymentEnded && !queueEnded && !configuredFailover && !repeatedFailure) {
 			delete(skipped, candidate.key())
 			repairCandidateKey = candidate.key()
 			if credentialID := recovery.selectedCredentials[candidate.Route.Model.ID]; credentialID != "" {
@@ -845,6 +859,9 @@ func (s *Server) runAttempt(
 		_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
 		record.Error = upstreamErrorCode(errorBody)
 		record.ErrorMessage = upstreamErrorMessage(errorBody, credential.Secret)
+		if failure, ok := s.deploymentRejection(r.Context(), candidate.Route, record, upstreamRequestID); ok {
+			return failure
+		}
 		// The signals are read even when the compatibility budget is spent. A 400
 		// or 422 validation response the gateway can name is a fault in the
 		// request's shape rather than in the key, and the strike further down
@@ -971,6 +988,11 @@ func (s *Server) runAttempt(
 		body, wasTruncated, _ := boundedBody(response.Body, minInt64(s.cfg.MaxResponseBytes, 2<<20))
 		_ = response.Body.Close()
 		_ = s.limiter.AdjustTokens(r.Context(), reserved, 0)
+		diagnostic := record
+		diagnostic.ErrorMessage = upstreamErrorMessage(body, credential.Secret)
+		if failure, ok := s.deploymentRejection(r.Context(), candidate.Route, diagnostic, upstreamRequestID); ok {
+			return failure
+		}
 		// A 404 on /responses means the provider does not serve that endpoint at
 		// all: an OpenAI-compatible host that only implements Chat Completions
 		// answers this way for every model, so the route's own configuration is

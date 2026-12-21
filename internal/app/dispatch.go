@@ -344,6 +344,8 @@ func (s *Server) buildPlan(ctx context.Context, req dispatchRequest, route route
 		plan.Replaced[path] = emptyToolArguments
 	}
 	normalizeToolSchemas(payload)
+	plan.Removed = appendUniqueStrings(plan.Removed, stripKnownUnsupportedGPTOSSFields(payload, route, plan.Path)...)
+
 	if isNVIDIAKimiChat(route, plan.Path) {
 		plan.Removed = appendUniqueStrings(plan.Removed, stripTopLevelParameters(payload,
 			[]string{"top_p", "frequency_penalty", "presence_penalty", "n"})...)
