@@ -120,3 +120,5 @@ Rotakey sends this notification to the existing Torve Business catalog receiver 
 4. After saving, return HTTP 200 with `{"ok":true,"eventId":"<event_id>"}`. A repeated event already applied gets the same acknowledgement. Rotakey retries an unacknowledged revision after five minutes. A newer successful refresh supersedes older pending notifications.
 
 The previous GET integration continues to work. If your webhook handler currently only imports Business, add the Deal branch above. Hourly GET polling also works as a fallback.
+
+For per-request cache hits and usage, see [Prompt cache usage for Torve](TORVE-PROMPT-CACHE.md).

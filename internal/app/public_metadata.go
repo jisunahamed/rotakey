@@ -232,5 +232,10 @@ func (s *Server) handleRequestUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, 200, publicUsage(log, false))
+	usage := publicUsage(log, false)
+	status := http.StatusOK
+	if s.owner != nil {
+		status = s.addDealBilling(w, r, id, log.CreatedAt, usage)
+	}
+	writeJSON(w, status, usage)
 }

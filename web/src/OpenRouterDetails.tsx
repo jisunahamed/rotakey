@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { useProviderAPI } from "./lib/deal";
 
 type Usage = {
   usage_source?: string;
@@ -33,6 +34,43 @@ export function OpenRouterUsage({ requestID, running }: { requestID: string; run
         <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd></div>
       )}
       {usage.generation_id && <div><dt>Generation</dt><dd>{usage.generation_id}</dd></div>}
+    </dl>
+  </section>;
+}
+
+type DealCache = {
+  status: "pending" | "settled" | "unavailable";
+  cached_input_tokens: number | null;
+  cache_write_tokens: number | null;
+  provider_cost_usd?: number | null;
+  hit: boolean | null;
+};
+
+export function DealBillingUsage({ requestID, running }: {requestID: string; running: boolean}) {
+  const request = useProviderAPI();
+  const [billing, setBilling] = useState<DealCache>();
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setBilling(undefined);
+    const load = () => void request<{prompt_cache?: DealCache; final?: boolean}>(`/api/admin/requests/${encodeURIComponent(requestID)}/usage`)
+      .then(value => {
+        if (!active) return;
+        setBilling(value.prompt_cache);
+        if (value.final === false || value.prompt_cache?.status === "pending") timer = setTimeout(load, 10000);
+      }).catch(() => { if (active && running) timer = setTimeout(load, 10000); });
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [request, requestID, running]);
+  if (!billing) return null;
+  return <section aria-label="Qubax prompt cache">
+    <h3>Provider billing</h3>
+    <dl className="mdl-facts">
+      <div><dt>Billing status</dt><dd>{billing.status}</dd></div>
+      <div><dt>Prompt cache</dt><dd>{billing.hit === null ? "Not reported" : billing.hit ? "Hit" : "No hit"}</dd></div>
+      <div><dt>Cached input tokens</dt><dd>{billing.cached_input_tokens ?? "Not reported"}</dd></div>
+      <div><dt>Cache write tokens</dt><dd>{billing.cache_write_tokens ?? "Not reported"}</dd></div>
+      <div><dt>Provider cost (USD)</dt><dd>{billing.provider_cost_usd ?? "Not reported"}</dd></div>
     </dl>
   </section>;
 }

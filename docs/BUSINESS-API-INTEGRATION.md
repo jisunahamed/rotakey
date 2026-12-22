@@ -169,3 +169,5 @@ responses. Key provisioning and Business management calls are outside this captu
 
 See the [Torve model catalog API guide](TORVE-MODEL-CATALOG.md) for the standalone
 endpoint reference and a backend sync example.
+
+For cache controls, cached token usage and Deal billing, see [Prompt cache usage for Torve](TORVE-PROMPT-CACHE.md).

@@ -2,7 +2,7 @@ import { BusinessPage } from "./BusinessPage";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { RepairAgentSettings, RepairHistory, RepairMetrics } from "./RepairAgent";
 import { DriveBackup } from "./DriveBackup";
-import { OpenRouterUsage } from "./OpenRouterDetails";
+import { DealBillingUsage, OpenRouterUsage } from "./OpenRouterDetails";
 import {
   Activity,
   AlertTriangle,
@@ -3881,7 +3881,7 @@ function LogsPage({onBack}: {onBack?: () => void} = {}) {
             )}
             {selected.state === "queued" ? <InlineNotice>Queued · position {selected.queue_position ?? "—"} · {selected.wait_reason ?? "waiting for capacity"}. Waited {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s. Runs automatically unless the client cancels.</InlineNotice> : selected.running ? <InlineNotice>{selected.wait_reason || "Request is running"}. This inspector will switch to the final status automatically.</InlineNotice> : selected.status_code >= 400 && <LogDiagnosis log={selected} />}
             {(selected.queue_wait_ms ?? 0) > 0 && <p>Queue wait: {((selected.queue_wait_ms ?? 0) / 1000).toFixed(1)}s · Processing: {(Math.max(0, selected.latency_ms - (selected.queue_wait_ms ?? 0)) / 1000).toFixed(1)}s</p>}
-            {!deal && <OpenRouterUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} />}
+            {deal ? <DealBillingUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} /> : <OpenRouterUsage requestID={selected.request_id} running={selected.running || selected.state === "queued"} />}
             <RepairHistory requestID={selected.request_id} />
             <section className={`inspector-disclosure log-disclosure${attemptsOpen ? " is-open" : ""}`}>
               <button type="button" onClick={() => setAttemptsOpen((current) => !current)} aria-expanded={attemptsOpen}><ChevronDown size={14} aria-hidden="true" /><span><strong>Routing attempts</strong><small>{selected.attempts.length} recorded</small></span></button>

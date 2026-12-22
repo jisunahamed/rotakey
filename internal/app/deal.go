@@ -87,6 +87,7 @@ func (s *Server) openDeal(ctx context.Context) (*Server, error) {
 	mux.Handle("PUT /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	mux.Handle("DELETE /api/admin/prices/{id}", d.requireAdmin(http.HandlerFunc(d.handleDealPrices)))
 	d.registerInferenceRoutes(mux)
+	mux.Handle("GET /api/admin/requests/{id}/usage", d.requireAdmin(http.HandlerFunc(d.handleRequestUsage)))
 	mux.Handle("GET /v1/deal/catalog", d.requireGatewayKey(http.HandlerFunc(d.handleDealCatalog)))
 	mux.Handle("POST /v1/images/generations", d.requireGatewayKey(http.HandlerFunc(d.handleOpenRouterInference)))
 	d.handler = d.requestIDMiddleware(d.securityHeaders(d.recoverMiddleware(mux)))

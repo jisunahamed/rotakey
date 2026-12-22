@@ -410,5 +410,9 @@ func normalizeOpenRouterUsage(value any) map[string]any {
 	if cached == nil {
 		cached = first(promptDetails, "cached_tokens")
 	}
-	return map[string]any{"source": "reported", "input_tokens": first(usage, "input_tokens", "prompt_tokens"), "output_tokens": first(usage, "output_tokens", "completion_tokens"), "total_tokens": first(usage, "total_tokens"), "cached_input_tokens": cached, "cache_write_tokens": first(usage, "cache_creation_input_tokens", "cache_write_tokens"), "cache_write_details": first(usage, "cache_creation"), "reasoning_tokens": first(outputDetails, "reasoning_tokens"), "audio_input_tokens": first(promptDetails, "audio_tokens"), "audio_output_tokens": first(outputDetails, "audio_tokens"), "audio_seconds": first(usage, "audio_seconds", "duration_seconds", "seconds"), "image_count": first(usage, "images", "image_count"), "video_seconds": first(usage, "video_seconds"), "search_units": first(usage, "search_units")}
+	cacheWrite := first(usage, "cache_creation_input_tokens", "cache_write_tokens")
+	if cacheWrite == nil {
+		cacheWrite = first(promptDetails, "cache_write_tokens")
+	}
+	return map[string]any{"source": "reported", "input_tokens": first(usage, "input_tokens", "prompt_tokens"), "output_tokens": first(usage, "output_tokens", "completion_tokens"), "total_tokens": first(usage, "total_tokens"), "cached_input_tokens": cached, "cache_write_tokens": cacheWrite, "cache_write_details": first(usage, "cache_creation"), "reasoning_tokens": first(outputDetails, "reasoning_tokens"), "audio_input_tokens": first(promptDetails, "audio_tokens"), "audio_output_tokens": first(outputDetails, "audio_tokens"), "audio_seconds": first(usage, "audio_seconds", "duration_seconds", "seconds"), "image_count": first(usage, "images", "image_count"), "video_seconds": first(usage, "video_seconds"), "search_units": first(usage, "search_units")}
 }

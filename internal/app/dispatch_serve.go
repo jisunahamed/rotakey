@@ -852,6 +852,9 @@ func (s *Server) runAttempt(
 		record.StreamTiming = &StreamTiming{started: attemptStarted, HeadersMS: record.DurationMS, phase: phase}
 	}
 	upstreamRequestID := valueOr(response.Header.Get("Request-Id"), response.Header.Get("X-Request-Id"))
+	if s.owner != nil && isQubaxDealBase(candidate.Route.Provider.BaseURL) {
+		upstreamRequestID = response.Header.Get("X-Qubax-Request-Id")
+	}
 
 	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnprocessableEntity {
 		errorBody, wasTruncated, readErr := boundedBody(response.Body, minInt64(s.cfg.MaxResponseBytes, 2<<20))
